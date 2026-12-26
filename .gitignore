@@ -1,0 +1,10 @@
+.env
+.env.local
+.DS_Store
+
+# Go build artifacts
+backend/tmp/
+
+# Node
+frontend/node_modules/
+frontend/.next/

@@ -1,0 +1,99 @@
+services:
+  db:
+    image: postgres:17
+    container_name: salon-reserve-db
+    environment:
+      POSTGRES_DB:       ${POSTGRES_DB}
+      POSTGRES_USER:     ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - salon-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  db-test:
+    image: postgres:17
+    container_name: salon-reserve-db-test
+    environment:
+      POSTGRES_DB:       salon_test
+      POSTGRES_USER:     ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:5433:5432"
+    networks:
+      - salon-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER} -d salon_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    image: migrate/migrate:v4.18.3
+    volumes:
+      - ./backend/db/migrations:/migrations
+    command:
+      - "-path=/migrations"
+      - "-database=${DB_DSN}"
+      - "up"
+    networks:
+      - salon-net
+    depends_on:
+      db:
+        condition: service_healthy
+
+  backend:
+    container_name: salon-reserve-backend
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.dev
+    environment:
+      DB_DSN:              ${DB_DSN}
+      JWT_SECRET:          ${JWT_SECRET}
+      APP_ENV:             ${APP_ENV}
+      COOKIE_DOMAIN:       ${COOKIE_DOMAIN}
+      TRUSTED_PROXIES:     ${TRUSTED_PROXIES}
+      SEED_OWNER1_PASSWORD: ${SEED_OWNER1_PASSWORD}
+      SEED_OWNER2_PASSWORD: ${SEED_OWNER2_PASSWORD}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./backend:/app
+    networks:
+      - salon-net
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  frontend:
+    container_name: salon-reserve-frontend
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    environment:
+      API_BASE_URL:      "http://backend:8080"
+      WATCHPACK_POLLING: "true"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    networks:
+      - salon-net
+    depends_on:
+      - backend
+
+networks:
+  salon-net:
+    driver: bridge
+
+volumes:
+  postgres_data:
