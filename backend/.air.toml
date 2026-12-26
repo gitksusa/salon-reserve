@@ -1,0 +1,17 @@
+[build]
+  bin = "./tmp/server"
+  cmd = "go build -o ./tmp/server ./cmd/server"
+  delay = 1000
+  exclude_dir = ["tmp", "db"]
+  include_ext = ["go"]
+  kill_delay = "0s"
+  rerun = false
+  send_interrupt = false
+
+[log]
+  time = false
+
+[color]
+  build = "yellow"
+  runner = "green"
+  watcher = "cyan"
