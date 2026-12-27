@@ -184,11 +184,12 @@
 
 - API：Go（Gin）／画面：Next.js（TypeScript）／DB：PostgreSQL 17
 - 開発はDocker Compose。本番はGoogle Cloud RunとSupabase。どちらも東京に置く。
-- 画面からAPIへは、Next.jsの`/api`で中継する。
+- 画面からAPIへは、Next.jsの`/api`で中継する。salon-webだけを外部に公開し、salon-apiは内部に置く。salon-webはCloud RunのID トークンをsalon-apiに送って認証する。
 - `main`にマージすると、テスト合格時だけ自動で公開する。
-- **負荷：** APIは状態を持たず、Cloud Runが台数を増減する。DB接続数に上限を設ける。
+- **負荷：** APIは状態を持たず、Cloud Runが台数を増減する。SupabaseのSession Pooler（ポート5432、`sslmode=verify-full`）を使い、DB接続数に上限を設ける。
 - **公開の軽量化：** 多段階ビルドで実行用イメージを小さくし、管理者以外の権限で動かす。
-- 公開済みのマイグレーションは書き換えず、新しいファイルで直す。
+- 公開済みのマイグレーションは書き換えず、新しいファイルで直す。マイグレーションはサーバー起動時ではなくGitHub Actionsのdeployジョブで実行する。
+- GCPへの認証はWorkload Identity Federationを使い、サービスアカウントキーファイルは使わない。
 
 ## 10. デモ環境
 
@@ -196,6 +197,8 @@
 - 1日1回、デモ店舗のデータだけを初期状態に戻す。本物のお客様の情報は入れない。
 - 管理画面では電話番号とメールの一部を隠す。写真の追加はできない。検索結果に出さない。
 - 最初はスタッフ2人・担当者選択オン。
+- デモ店舗は架空の「サンプルネイル」（`sample-nail`）。seedコマンドで登録する。
+- LINEのリンクは`LINE_URL`環境変数で渡す。ビルド時には埋め込まず、サーバーサイドだけで参照する。
 
 ## 11. 実装のルール
 
