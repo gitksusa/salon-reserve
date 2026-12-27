@@ -1,0 +1,158 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_ID: salon-reserve-gitksusa
+  REGION: asia-northeast1
+  REGISTRY: asia-northeast1-docker.pkg.dev/salon-reserve-gitksusa/salon
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      db:
+        image: postgres:17
+        env:
+          POSTGRES_USER: salon_user
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: salon_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U salon_user -d salon_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      # The packages share one test database, so they must not run in parallel.
+      - run: go test -p 1 -count=1 ./...
+        env:
+          TEST_DATABASE_URL: postgresql://salon_user:ci_password@localhost:5432/salon_test?sslmode=disable
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: projects/${{ vars.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/github/providers/salon-reserve
+          service_account: github-deployer@salon-reserve-gitksusa.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+
+      - name: Build and push images
+        run: |
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          docker build -t "${REGISTRY}/api:${GITHUB_SHA}" backend
+          docker build -t "${REGISTRY}/web:${GITHUB_SHA}" frontend
+          docker push "${REGISTRY}/api:${GITHUB_SHA}"
+          docker push "${REGISTRY}/web:${GITHUB_SHA}"
+
+      - id: secrets
+        uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3.0.0
+        with:
+          secrets: |-
+            db_dsn:${{ env.PROJECT_ID }}/db-dsn
+
+      - name: Run migrations
+        env:
+          DB_DSN: ${{ steps.secrets.outputs.db_dsn }}
+        run: |
+          docker run --rm \
+            -v "${PWD}/backend/db/migrations:/migrations:ro" \
+            -v "${PWD}/backend/certs:/certs:ro" \
+            -e PGSSLROOTCERT=/certs/supabase-ca.crt \
+            migrate/migrate:v4.18.3 \
+            -path=/migrations -database="${DB_DSN}" up
+
+      - name: Deploy API
+        run: |
+          gcloud run deploy salon-api \
+            --region="${REGION}" \
+            --image="${REGISTRY}/api:${GITHUB_SHA}" \
+            --service-account="salon-api@${PROJECT_ID}.iam.gserviceaccount.com" \
+            --max-instances=2 \
+            --set-env-vars="APP_ENV=production,GIN_MODE=release" \
+            --set-secrets="DB_DSN=db-dsn:latest,JWT_SECRET=jwt-secret:latest" \
+            --quiet
+
+      - name: Deploy web
+        env:
+          LINE_URL: ${{ secrets.LINE_URL }}
+        run: |
+          api_url="$(gcloud run services describe salon-api --region="${REGION}" --format='value(status.url)')"
+          gcloud run deploy salon-web \
+            --region="${REGION}" \
+            --image="${REGISTRY}/web:${GITHUB_SHA}" \
+            --service-account="salon-web@${PROJECT_ID}.iam.gserviceaccount.com" \
+            --max-instances=2 \
+            --set-env-vars="^|^API_BASE_URL=${api_url}|API_AUTH=google|LINE_URL=${LINE_URL}" \
+            --quiet
+
+      - name: Smoke test
+        run: |
+          api_url="$(gcloud run services describe salon-api --region="${REGION}" --format='value(status.url)')"
+          web_url="$(gcloud run services describe salon-web --region="${REGION}" --format='value(status.url)')"
+          status() { curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$1"; }
+          check() {
+            actual="$(status "$2")"
+            echo "$1: ${actual} (expected $3)"
+            test "${actual}" = "$3"
+          }
+          check "login page" "${web_url}/login" 200
+          check "API through web, not logged in" "${web_url}/api/auth/me" 401
+          check "API called directly" "${api_url}/api/auth/me" 403
+          echo "Deployed: ${web_url}" >> "${GITHUB_STEP_SUMMARY}"

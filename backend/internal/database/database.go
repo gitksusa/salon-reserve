@@ -1,27 +1,30 @@
 package database
 
 import (
+	"context"
+	"crypto/tls"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log"
-	"net/url"
+	"net"
 	"os"
-	"strings"
+	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // Open opens and verifies a database connection using the given DSN.
-// DSN parse errors are reported without the original message to avoid leaking credentials.
-// All errors are sanitized to remove the connection string and password.
+// DSN parse errors and connection errors are reported without leaking credentials.
 func Open(dsn string) (*sql.DB, error) {
-	db, err := sql.Open("postgres", dsn)
+	connector, err := pq.NewConnector(dsn)
 	if err != nil {
 		return nil, errors.New("DB_DSNの形式が正しくありません")
 	}
+	db := sql.OpenDB(connector)
 	if err := db.Ping(); err != nil {
-		return nil, fmt.Errorf("failed to connect to database: %s", sanitizeError(dsn, err))
+		db.Close()
+		return nil, fmt.Errorf("DBに接続できません: %s", describeError(err))
 	}
 	return db, nil
 }
@@ -36,19 +39,35 @@ func InitDB() *sql.DB {
 	if err != nil {
 		log.Fatal(err)
 	}
-	db.SetMaxOpenConns(25)
-	db.SetMaxIdleConns(5)
+	// Session pooler limit: 15 connections total.
+	// Up to 2 replicas × 3 = 6 connections during normal operation;
+	// 12 during a rolling deploy; the rest for migrations and seed.
+	db.SetMaxOpenConns(3)
+	db.SetMaxIdleConns(3)
+	db.SetConnMaxIdleTime(5 * time.Minute)
 	fmt.Println("database connected")
 	return db
 }
 
-func sanitizeError(dsn string, err error) string {
-	msg := err.Error()
-	msg = strings.ReplaceAll(msg, dsn, "[DSN]")
-	if u, e := url.Parse(dsn); e == nil {
-		if pw, ok := u.User.Password(); ok && pw != "" {
-			msg = strings.ReplaceAll(msg, pw, "***")
-		}
+func describeError(err error) string {
+	var pqErr *pq.Error
+	var dnsErr *net.DNSError
+	var certErr *tls.CertificateVerificationError
+	var netErr net.Error
+	switch {
+	case errors.As(err, &pqErr):
+		return fmt.Sprintf("SQLSTATE %s: %s", pqErr.Code, pqErr.Message)
+	case errors.Is(err, pq.ErrSSLNotSupported):
+		return "サーバーがTLSに対応していません"
+	case errors.As(err, &dnsErr):
+		return "ホスト名が見つかりません"
+	case errors.As(err, &certErr):
+		return "サーバー証明書を確認できません"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "時間内に応答がありません"
+	case errors.As(err, &netErr):
+		return "接続を拒否されたか、切断されました"
+	default:
+		return fmt.Sprintf("詳細を伏せたエラー (%T)", err)
 	}
-	return msg
 }

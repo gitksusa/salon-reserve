@@ -2,6 +2,18 @@ import { NextRequest, NextResponse } from 'next/server'
 
 const API_BASE = process.env.API_BASE_URL
 
+const METADATA_IDENTITY_URL =
+  'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity'
+
+async function fetchIdToken(audience: string): Promise<string> {
+  const res = await fetch(`${METADATA_IDENTITY_URL}?audience=${encodeURIComponent(audience)}`, {
+    headers: { 'Metadata-Flavor': 'Google' },
+    cache: 'no-store',
+  })
+  if (!res.ok) throw new Error(`metadata server returned ${res.status}`)
+  return res.text()
+}
+
 type Params = { path: string[] }
 
 // Status codes that must not carry a response body.
@@ -47,6 +59,10 @@ async function proxy(req: NextRequest, { params }: { params: Promise<Params> }):
 
   let upstream: Response
   try {
+    if (process.env.API_AUTH === 'google') {
+      headers.set('x-serverless-authorization', `Bearer ${await fetchIdToken(API_BASE)}`)
+    }
+
     upstream = await fetch(targetURL.toString(), {
       method: req.method,
       headers,

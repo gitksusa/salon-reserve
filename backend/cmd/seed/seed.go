@@ -21,24 +21,26 @@ type ownerSeed struct {
 	tenantSlug  string
 }
 
-var seedTenants = []tenantSeed{
-	{slug: "salon-a", name: "サロンA"},
-	{slug: "salon-b", name: "サロンB"},
+var baseTenants = []tenantSeed{
+	{slug: "sample-nail", name: "サンプルネイル"},
 }
 
-var seedOwners = []ownerSeed{
+var baseOwners = []ownerSeed{
 	{
 		name:        "オーナー1",
 		email:       "owner1@example.com",
 		passwordEnv: "SEED_OWNER1_PASSWORD",
-		tenantSlug:  "salon-a",
+		tenantSlug:  "sample-nail",
 	},
-	{
-		name:        "オーナー2",
-		email:       "owner2@example.com",
-		passwordEnv: "SEED_OWNER2_PASSWORD",
-		tenantSlug:  "salon-b",
-	},
+}
+
+var extraTenant = tenantSeed{slug: "salon-b", name: "サロンB"}
+
+var extraOwner = ownerSeed{
+	name:        "オーナー2",
+	email:       "owner2@example.com",
+	passwordEnv: "SEED_OWNER2_PASSWORD",
+	tenantSlug:  "salon-b",
 }
 
 type seedState int
@@ -51,9 +53,9 @@ const (
 
 // loadPasswords reads all seed passwords from environment variables.
 // Returns an error if any required variable is missing.
-func loadPasswords() (map[string]string, error) {
-	passwords := make(map[string]string, len(seedOwners))
-	for _, o := range seedOwners {
+func loadPasswords(owners []ownerSeed) (map[string]string, error) {
+	passwords := make(map[string]string, len(owners))
+	for _, o := range owners {
 		pw := os.Getenv(o.passwordEnv)
 		if pw == "" {
 			return nil, fmt.Errorf("%s is not set", o.passwordEnv)
@@ -67,13 +69,13 @@ func loadPasswords() (map[string]string, error) {
 //   - stateEmpty:    none of the seed-defined tenants or users exist
 //   - stateComplete: all seed entities are active, with no extra owner memberships
 //   - statePartial:  anything else (mixed, deleted rows, extra owners, etc.)
-func checkState(tx *sql.Tx) (seedState, error) {
+func checkState(tx *sql.Tx, tenants []tenantSeed, owners []ownerSeed) (seedState, error) {
 	tenantIDs := make(map[string]string)
 	userIDs := make(map[string]string)
 	presentTenants := 0
 	presentUsers := 0
 
-	for _, t := range seedTenants {
+	for _, t := range tenants {
 		var id string
 		err := tx.QueryRow(
 			`SELECT id FROM tenants WHERE slug = $1 AND deleted_at IS NULL`, t.slug,
@@ -97,7 +99,7 @@ func checkState(tx *sql.Tx) (seedState, error) {
 		}
 	}
 
-	for _, o := range seedOwners {
+	for _, o := range owners {
 		var id string
 		err := tx.QueryRow(
 			`SELECT id FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL`, o.email,
@@ -124,12 +126,12 @@ func checkState(tx *sql.Tx) (seedState, error) {
 	if presentTenants == 0 && presentUsers == 0 {
 		return stateEmpty, nil
 	}
-	if presentTenants != len(seedTenants) || presentUsers != len(seedOwners) {
+	if presentTenants != len(tenants) || presentUsers != len(owners) {
 		return statePartial, errors.New("partial seed state: some records exist, some do not")
 	}
 
 	// All tenants and users are present — verify memberships.
-	for _, o := range seedOwners {
+	for _, o := range owners {
 		tenantID := tenantIDs[o.tenantSlug]
 		userID := userIDs[o.email]
 
@@ -157,7 +159,7 @@ func checkState(tx *sql.Tx) (seedState, error) {
 	}
 
 	// Check for unexpected extra owner memberships in seed tenants.
-	for _, t := range seedTenants {
+	for _, t := range tenants {
 		tenantID := tenantIDs[t.slug]
 		var ownerCount int
 		if err := tx.QueryRow(
@@ -176,9 +178,9 @@ func checkState(tx *sql.Tx) (seedState, error) {
 }
 
 // insertAll inserts all seed tenants, users, and memberships within the transaction.
-func insertAll(tx *sql.Tx, hashes map[string]string) error {
+func insertAll(tx *sql.Tx, hashes map[string]string, tenants []tenantSeed, owners []ownerSeed) error {
 	tenantIDs := make(map[string]string)
-	for _, t := range seedTenants {
+	for _, t := range tenants {
 		var id string
 		if err := tx.QueryRow(
 			`INSERT INTO tenants (slug, name) VALUES ($1, $2) RETURNING id`, t.slug, t.name,
@@ -188,7 +190,7 @@ func insertAll(tx *sql.Tx, hashes map[string]string) error {
 		tenantIDs[t.slug] = id
 	}
 
-	for _, o := range seedOwners {
+	for _, o := range owners {
 		var userID string
 		if err := tx.QueryRow(
 			`INSERT INTO users (name, email, password) VALUES ($1, $2, $3) RETURNING id`,
@@ -210,10 +212,10 @@ func insertAll(tx *sql.Tx, hashes map[string]string) error {
 // run executes the seed operation. All writes happen in a single transaction.
 // If the DB already contains the seed data correctly, it prints "登録済み" and returns.
 // If partial or inconsistent state is detected, it returns an error without changes.
-func run(db *sql.DB, passwords map[string]string) error {
+func run(db *sql.DB, passwords map[string]string, tenants []tenantSeed, owners []ownerSeed) error {
 	// Hash passwords before opening the transaction (bcrypt is intentionally slow).
-	hashes := make(map[string]string, len(seedOwners))
-	for _, o := range seedOwners {
+	hashes := make(map[string]string, len(owners))
+	for _, o := range owners {
 		hash, err := bcrypt.GenerateFromPassword([]byte(passwords[o.passwordEnv]), bcrypt.DefaultCost)
 		if err != nil {
 			return fmt.Errorf("hash password for %s: %w", o.email, err)
@@ -227,7 +229,7 @@ func run(db *sql.DB, passwords map[string]string) error {
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	state, err := checkState(tx)
+	state, err := checkState(tx, tenants, owners)
 	if err != nil {
 		return fmt.Errorf("check state: %w", err)
 	}
@@ -237,7 +239,7 @@ func run(db *sql.DB, passwords map[string]string) error {
 		fmt.Println("登録済み")
 		return nil
 	case stateEmpty:
-		if err := insertAll(tx, hashes); err != nil {
+		if err := insertAll(tx, hashes, tenants, owners); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {
