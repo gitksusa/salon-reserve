@@ -10,6 +10,8 @@ FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /build/server /server
 COPY --from=builder /build/seed   /seed
 COPY --from=builder /build/db     /db
+COPY --from=builder /build/certs  /certs
+ENV PGSSLROOTCERT=/certs/supabase-ca.crt
 USER nonroot:nonroot
 EXPOSE 8080
 ENTRYPOINT ["/server"]
