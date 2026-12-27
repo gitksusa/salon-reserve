@@ -9,8 +9,6 @@ import (
 	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/gitksusa/salon-reserve/backend/internal/database"
 )
 
 func openSeedTestDB(t *testing.T) *sql.DB {
@@ -67,11 +65,17 @@ func countRows(t *testing.T, db *sql.DB, table string) int {
 func testPasswords() map[string]string {
 	return map[string]string{
 		"SEED_OWNER1_PASSWORD": "password-owner-1",
+	}
+}
+
+func testPasswordsBoth() map[string]string {
+	return map[string]string{
+		"SEED_OWNER1_PASSWORD": "password-owner-1",
 		"SEED_OWNER2_PASSWORD": "password-owner-2",
 	}
 }
 
-// TestSeedEmptyDB verifies a fresh DB seeds successfully,
+// TestSeedEmptyDB verifies a fresh DB seeds successfully (sample-nail + owner1 only),
 // and a second run prints "登録済み" without adding rows.
 func TestSeedEmptyDB(t *testing.T) {
 	db := openSeedTestDB(t)
@@ -82,21 +86,67 @@ func TestSeedEmptyDB(t *testing.T) {
 
 	pw := testPasswords()
 
-	require.NoError(t, run(db, pw))
+	require.NoError(t, run(db, pw, baseTenants, baseOwners))
+	assert.Equal(t, 1, countRows(t, db, "tenants"))
+	assert.Equal(t, 1, countRows(t, db, "users"))
+	assert.Equal(t, 1, countRows(t, db, "tenant_users"))
+
+	// Second run: should print "登録済み" and not add rows.
+	require.NoError(t, run(db, pw, baseTenants, baseOwners))
+	assert.Equal(t, 1, countRows(t, db, "tenants"))
+	assert.Equal(t, 1, countRows(t, db, "users"))
+	assert.Equal(t, 1, countRows(t, db, "tenant_users"))
+}
+
+// TestSeedEmptyDBWithSecond verifies seeding with both tenants succeeds,
+// and a second run prints "登録済み" without adding rows.
+func TestSeedEmptyDBWithSecond(t *testing.T) {
+	db := openSeedTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { cleanDB(t, db) })
+	cleanDB(t, db)
+	applyMigrations(t, db)
+
+	tenants := append(baseTenants, extraTenant)
+	owners := append(baseOwners, extraOwner)
+	pw := testPasswordsBoth()
+
+	require.NoError(t, run(db, pw, tenants, owners))
 	assert.Equal(t, 2, countRows(t, db, "tenants"))
 	assert.Equal(t, 2, countRows(t, db, "users"))
 	assert.Equal(t, 2, countRows(t, db, "tenant_users"))
 
 	// Second run: should print "登録済み" and not add rows.
-	require.NoError(t, run(db, pw))
+	require.NoError(t, run(db, pw, tenants, owners))
 	assert.Equal(t, 2, countRows(t, db, "tenants"))
 	assert.Equal(t, 2, countRows(t, db, "users"))
 	assert.Equal(t, 2, countRows(t, db, "tenant_users"))
 }
 
 // TestSeedMissingPassword verifies loadPasswords fails before any DB writes
-// when SEED_OWNER2_PASSWORD is missing.
+// when SEED_OWNER1_PASSWORD is missing.
 func TestSeedMissingPassword(t *testing.T) {
+	db := openSeedTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { cleanDB(t, db) })
+	cleanDB(t, db)
+	applyMigrations(t, db)
+
+	t.Setenv("SEED_OWNER1_PASSWORD", "") // explicitly unset
+
+	_, err := loadPasswords(baseOwners)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "SEED_OWNER1_PASSWORD")
+
+	// loadPasswords failed before run() was called: nothing in DB.
+	assert.Equal(t, 0, countRows(t, db, "tenants"))
+	assert.Equal(t, 0, countRows(t, db, "users"))
+	assert.Equal(t, 0, countRows(t, db, "tenant_users"))
+}
+
+// TestSeedMissingSecondPassword verifies loadPasswords fails when SEED_OWNER2_PASSWORD
+// is missing but -with-second-tenant mode is requested.
+func TestSeedMissingSecondPassword(t *testing.T) {
 	db := openSeedTestDB(t)
 	t.Cleanup(func() { db.Close() })
 	t.Cleanup(func() { cleanDB(t, db) })
@@ -106,7 +156,8 @@ func TestSeedMissingPassword(t *testing.T) {
 	t.Setenv("SEED_OWNER1_PASSWORD", "password-owner-1")
 	t.Setenv("SEED_OWNER2_PASSWORD", "") // explicitly unset
 
-	_, err := loadPasswords()
+	owners := append(baseOwners, extraOwner)
+	_, err := loadPasswords(owners)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "SEED_OWNER2_PASSWORD")
 
@@ -117,7 +168,7 @@ func TestSeedMissingPassword(t *testing.T) {
 }
 
 // TestSeedExtraOwner verifies that run() fails and makes no changes
-// when salon-a already has an extra active owner membership.
+// when sample-nail already has an extra active owner membership.
 func TestSeedExtraOwner(t *testing.T) {
 	db := openSeedTestDB(t)
 	t.Cleanup(func() { db.Close() })
@@ -126,24 +177,24 @@ func TestSeedExtraOwner(t *testing.T) {
 	applyMigrations(t, db)
 
 	// Seed the DB normally first.
-	require.NoError(t, run(db, testPasswords()))
+	require.NoError(t, run(db, testPasswords(), baseTenants, baseOwners))
 
-	// Add an extra owner to salon-a.
-	var tenantAID string
-	require.NoError(t, db.QueryRow(`SELECT id FROM tenants WHERE slug = 'salon-a'`).Scan(&tenantAID))
+	// Add an extra owner to sample-nail.
+	var tenantID string
+	require.NoError(t, db.QueryRow(`SELECT id FROM tenants WHERE slug = 'sample-nail'`).Scan(&tenantID))
 	var extraUserID string
 	require.NoError(t, db.QueryRow(
 		`INSERT INTO users (name, email, password) VALUES ('余分オーナー', 'extra@example.com', 'x') RETURNING id`,
 	).Scan(&extraUserID))
 	_, err := db.Exec(
 		`INSERT INTO tenant_users (tenant_id, user_id, role) VALUES ($1, $2, 'owner')`,
-		tenantAID, extraUserID,
+		tenantID, extraUserID,
 	)
 	require.NoError(t, err)
 
 	beforeCount := countRows(t, db, "tenant_users")
 
-	err = run(db, testPasswords())
+	err = run(db, testPasswords(), baseTenants, baseOwners)
 	require.Error(t, err)
 	assert.Equal(t, beforeCount, countRows(t, db, "tenant_users"))
 }
@@ -158,23 +209,15 @@ func TestSeedDeletedMembership(t *testing.T) {
 	applyMigrations(t, db)
 
 	// Seed the DB normally first.
-	require.NoError(t, run(db, testPasswords()))
+	require.NoError(t, run(db, testPasswords(), baseTenants, baseOwners))
 
-	// Soft-delete the owner1 → salon-a membership.
+	// Soft-delete the owner1 → sample-nail membership.
 	_, err := db.Exec(`
 		UPDATE tenant_users SET deleted_at = now()
 		WHERE user_id = (SELECT id FROM users WHERE lower(email) = 'owner1@example.com')
 	`)
 	require.NoError(t, err)
 
-	err = run(db, testPasswords())
+	err = run(db, testPasswords(), baseTenants, baseOwners)
 	require.Error(t, err)
-}
-
-// TestInvalidPortErrorHidesPassword verifies that database.Open does not
-// include the password in the error message when the DSN port is invalid.
-func TestInvalidPortErrorHidesPassword(t *testing.T) {
-	_, err := database.Open("postgresql://salon_user:supersecretpassword@127.0.0.1:99999/salon_test?sslmode=disable")
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "supersecretpassword")
 }

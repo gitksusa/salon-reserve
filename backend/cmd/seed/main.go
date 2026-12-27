@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"log"
 	"os"
 
@@ -8,7 +9,17 @@ import (
 )
 
 func main() {
-	passwords, err := loadPasswords()
+	withSecond := flag.Bool("with-second-tenant", false, "also register salon-b and owner 2")
+	flag.Parse()
+
+	tenants := baseTenants
+	owners := baseOwners
+	if *withSecond {
+		tenants = append(baseTenants, extraTenant)
+		owners = append(baseOwners, extraOwner)
+	}
+
+	passwords, err := loadPasswords(owners)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -24,7 +35,7 @@ func main() {
 	}
 	defer db.Close()
 
-	if err := run(db, passwords); err != nil {
+	if err := run(db, passwords, tenants, owners); err != nil {
 		log.Fatal(err)
 	}
 }
