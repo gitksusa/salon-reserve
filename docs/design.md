@@ -191,6 +191,21 @@
 - 公開済みのマイグレーションは書き換えず、新しいファイルで直す。マイグレーションはサーバー起動時ではなくGitHub Actionsのdeployジョブで実行する。
 - GCPへの認証はWorkload Identity Federationを使い、サービスアカウントキーファイルは使わない。
 
+### 9.1 URL一覧
+
+| パス | 説明 | 認証 |
+|---|---|---|
+| `/` | ルート。`DEMO_MODE=true`なら`/sample-nail`へリダイレクト、それ以外は`/login`へ | なし |
+| `/login` | オーナーログイン | なし |
+| `/{slug}` | 店舗HP（公開） | なし |
+| `/{slug}/reserve` | WEB予約フォーム（準備中） | なし |
+| `/api/public/tenants/{slug}` | 店舗公開情報API（mood・予約設定・スタッフ・メニュー） | なし |
+| `/api/auth/login` | ログイン | なし |
+| `/api/auth/logout` | ログアウト | Cookie |
+| `/api/auth/me` | ログイン中ユーザー情報 | Cookie |
+| `/api/admin/tenants/{slug}` | テナントダッシュボード | Cookie + 所属確認 |
+| `/healthz` | ヘルスチェック（APIサーバー） | なし |
+
 ## 10. デモ環境
 
 - 業務用とはDBを分ける。`DEMO_MODE=true`のときだけ、案内とリセットを有効にする。
@@ -199,6 +214,9 @@
 - 最初はスタッフ2人・担当者選択オン。
 - デモ店舗は架空の「サンプルネイル」（`sample-nail`）。seedコマンドで登録する。
 - LINEのリンクは`LINE_URL`環境変数で渡す。ビルド時には埋め込まず、サーバーサイドだけで参照する。
+- 担当者選択は、機能を作るまでオフにする。
+- デモ店舗では、予約できるのは1人1件まで（`max_active_reservations = 1`）。
+- デモでは`?mood=cream`、`russet`、`dark`で配色を試せる。
 
 ## 11. 実装のルール
 
