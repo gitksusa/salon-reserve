@@ -23,12 +23,14 @@ func main() {
 
 	userRepo := repository.NewUserRepository(db)
 	tenantRepo := repository.NewTenantRepository(db)
+	publicRepo := repository.NewPublicRepository(db)
 
 	cookieDomain := os.Getenv("COOKIE_DOMAIN")
 	cookieSecure := os.Getenv("APP_ENV") == "production"
 
 	authHandler := handler.NewAuthHandler(userRepo, tenantRepo, jwtKey, cookieDomain, cookieSecure)
 	tenantHandler := handler.NewTenantHandler()
+	publicHandler := handler.NewPublicHandler(publicRepo)
 
 	router := gin.New()
 	router.Use(gin.Logger(), gin.Recovery())
@@ -42,6 +44,11 @@ func main() {
 
 	api := router.Group("/api")
 	{
+		public := api.Group("/public")
+		{
+			public.GET("/tenants/:slug", publicHandler.GetTenant)
+		}
+
 		auth := api.Group("/auth")
 		{
 			auth.POST("/login", authHandler.Login)
