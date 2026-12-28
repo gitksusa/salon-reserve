@@ -112,6 +112,7 @@ jobs:
           DB_DSN: ${{ steps.secrets.outputs.db_dsn }}
         run: |
           docker run --rm \
+            --user 65534:65534 \
             -v "${PWD}/backend/db/migrations:/migrations:ro" \
             -v "${PWD}/backend/certs:/certs:ro" \
             -e PGSSLROOTCERT=/certs/supabase-ca.crt \
@@ -139,7 +140,7 @@ jobs:
             --image="${REGISTRY}/web:${GITHUB_SHA}" \
             --service-account="salon-web@${PROJECT_ID}.iam.gserviceaccount.com" \
             --max-instances=2 \
-            --set-env-vars="^|^API_BASE_URL=${api_url}|API_AUTH=google|LINE_URL=${LINE_URL}" \
+            --set-env-vars="^|^API_BASE_URL=${api_url}|API_AUTH=google|LINE_URL=${LINE_URL}|DEMO_MODE=true" \
             --quiet
 
       - name: Smoke test

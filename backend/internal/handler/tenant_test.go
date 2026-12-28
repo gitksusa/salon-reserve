@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -46,14 +48,12 @@ func openTestDB(t *testing.T) *sql.DB {
 	return db
 }
 
-// applySchema runs the three migration SQL files against the test database.
+// applySchema runs all migration SQL files against the test database.
 func applySchema(t *testing.T, db *sql.DB) {
 	t.Helper()
-	files := []string{
-		"../../db/migrations/000001_create_tenants.up.sql",
-		"../../db/migrations/000002_create_users.up.sql",
-		"../../db/migrations/000003_create_tenant_users.up.sql",
-	}
+	files, err := filepath.Glob("../../db/migrations/*.up.sql")
+	require.NoError(t, err)
+	sort.Strings(files)
 	for _, f := range files {
 		content, err := os.ReadFile(f)
 		require.NoError(t, err, "read %s", f)
@@ -62,14 +62,10 @@ func applySchema(t *testing.T, db *sql.DB) {
 	}
 }
 
-// cleanSchema drops the tables in reverse dependency order.
+// cleanSchema resets the public schema.
 func cleanSchema(t *testing.T, db *sql.DB) {
 	t.Helper()
-	_, err := db.Exec(`
-		DROP TABLE IF EXISTS tenant_users;
-		DROP TABLE IF EXISTS users;
-		DROP TABLE IF EXISTS tenants;
-	`)
+	_, err := db.Exec(`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`)
 	require.NoError(t, err, "clean schema")
 }
 

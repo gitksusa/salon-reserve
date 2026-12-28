@@ -1,18 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { fetchIdToken } from '@/lib/server/fetch-id-token'
 
 const API_BASE = process.env.API_BASE_URL
-
-const METADATA_IDENTITY_URL =
-  'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity'
-
-async function fetchIdToken(audience: string): Promise<string> {
-  const res = await fetch(`${METADATA_IDENTITY_URL}?audience=${encodeURIComponent(audience)}`, {
-    headers: { 'Metadata-Flavor': 'Google' },
-    cache: 'no-store',
-  })
-  if (!res.ok) throw new Error(`metadata server returned ${res.status}`)
-  return res.text()
-}
 
 type Params = { path: string[] }
 

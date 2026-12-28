@@ -14,9 +14,11 @@ func main() {
 
 	tenants := baseTenants
 	owners := baseOwners
+	shops := baseShops
 	if *withSecond {
 		tenants = append(baseTenants, extraTenant)
 		owners = append(baseOwners, extraOwner)
+		shops = append(baseShops, extraShop)
 	}
 
 	passwords, err := loadPasswords(owners)
@@ -35,7 +37,7 @@ func main() {
 	}
 	defer db.Close()
 
-	if err := run(db, passwords, tenants, owners); err != nil {
+	if err := run(db, passwords, tenants, owners, shops); err != nil {
 		log.Fatal(err)
 	}
 }
