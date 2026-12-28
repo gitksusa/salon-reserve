@@ -1,0 +1,165 @@
+/*
+ * サロン公開HP の mood トークン（.salon-lp スコープ）
+ * 求人ページ・管理画面には影響しない。
+ *
+ * テーマ切り替え: .salon-lp に mood クラスを追加して上書きする
+ *   デフォルト（クリーム）: クラスなし
+ *   .mood-russet      : テラコッタ赤茶
+ *   .mood-dark        : 焦げ茶グラデーション
+ */
+
+/* ================================================
+   予約CTAボタン 横並びグリッド
+   375px でも2列、340px 未満で1列
+   ================================================ */
+.booking-cta-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+}
+@media (max-width: 339px) {
+  .booking-cta-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ================================================
+   デフォルト：クリーム／琥珀
+   ================================================ */
+.salon-lp {
+  position: relative;
+  --mood-texture-opacity: 0.07;
+
+  --mood-heading:   #43372a;
+  --mood-fg:        #695442;
+  --mood-fg-muted:  #a29080;
+
+  --mood-bg:        rgba(254, 246, 232, 0.94);
+  --mood-bg-solid:  #fef6e8;
+  --mood-bg-alt:    rgba(251, 238, 213, 0.94);
+  --mood-bg-glass:  rgba(254, 246, 232, 0.92);
+
+  --mood-accent:    #c0a880;
+  --mood-accent-fg: #3a2010;
+  --mood-border:    #d4ccbd;
+
+  --mood-bg-dark:     #5c3818;
+  --mood-bg-dark-fg:  #ffffff;
+
+  --font-heading:   var(--font-mincho), "Hiragino Mincho ProN", "Yu Mincho", serif;
+  --font-display:   var(--font-prata), "Garamond", "Times New Roman", serif;
+  --font-script:    var(--font-dancing), "Snell Roundhand", cursive;
+
+  h1, h2, h3 { font-family: var(--font-heading); }
+
+  --mood-footer-bg:       #482b1b;
+  --mood-footer-fg:       #c4b5ab;
+  --mood-footer-fg-muted: #a29080;
+  --mood-footer-border:   #5a3828;
+}
+
+/* ================================================
+   .mood-russet：テラコッタ赤茶
+   ================================================ */
+.salon-lp.mood-russet {
+  --mood-heading:         #2a211c;
+  --mood-fg:              #3d3029;
+  --mood-fg-muted:        #6e5f58;
+  --mood-bg:              rgba(247, 244, 240, 0.94);
+  --mood-bg-solid:        #f7f4f0;
+  --mood-bg-alt:          rgba(237, 233, 227, 0.94);
+  --mood-bg-glass:        rgba(247, 244, 240, 0.92);
+  --mood-accent:          #8f5550;
+  --mood-accent-fg:       #ffffff;
+  --mood-border:          #ddd7d0;
+
+  --mood-bg-dark:     #2a211c;
+  --mood-bg-dark-fg:  #ffffff;
+  --mood-footer-bg:       #2a211c;
+  --mood-footer-fg:       #c4b5ab;
+  --mood-footer-fg-muted: #a09080;
+  --mood-footer-border:   #3d3029;
+}
+
+/* ================================================
+   .mood-dark：焦げ茶グラデーション
+   ================================================ */
+.salon-lp.mood-dark {
+  background: linear-gradient(150deg, #7c4a20 0%, #4a2c12 45%, #1e0e06 100%);
+  --mood-texture-opacity: 0.12;
+
+  --mood-heading:   #f5ede2;
+  --mood-fg:        #e0d0be;
+  --mood-fg-muted:  #b09880;
+
+  --mood-bg:        rgba(10, 5, 2, 0.30);
+  --mood-bg-solid:  #2a1a0e;
+  --mood-bg-alt:    rgba(30, 16, 6, 0.52);
+  --mood-bg-glass:  rgba(10, 5, 2, 0.62);
+
+  --mood-accent:    #d4963c;
+  --mood-accent-fg: #1c0e06;
+
+  --mood-border:    rgba(212, 150, 60, 0.28);
+
+  --mood-bg-dark:     rgba(200, 144, 58, 0.30);
+  --mood-bg-dark-fg:  #f5ede2;
+
+  --mood-footer-bg:       rgba(8, 4, 1, 0.97);
+  --mood-footer-fg:       #d4c4b0;
+  --mood-footer-fg-muted: #b09880;
+  --mood-footer-border:   rgba(212, 150, 60, 0.15);
+}
+
+/* ---- セクション・フッターを stacking context に乗せる ---- */
+.salon-lp.mood-dark section,
+.salon-lp.mood-dark footer {
+  position: relative;
+  z-index: 1;
+}
+
+/* ---- hero 以外のセクションに glassmorphism ---- */
+.salon-lp.mood-dark section:not(#hero) {
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+/* ---- hero オーバーレイをウォームブラウンに ---- */
+.salon-lp.mood-dark #hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    135deg,
+    rgba(90, 48, 12, 0.68) 0%,
+    rgba(18, 8, 2, 0.72) 100%
+  );
+  z-index: 1;
+  pointer-events: none;
+}
+/* hero コンテンツを overlay より上に */
+.salon-lp.mood-dark #hero .z-10 {
+  z-index: 2;
+}
+
+/* ---- animation：hero テキストのフェードイン ---- */
+@keyframes sl-fadein-up {
+  from { opacity: 0; transform: translateY(20px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.salon-lp.mood-dark #hero .z-10 {
+  animation: sl-fadein-up 1.2s 0.25s ease both;
+}
+
+/* ---- hover：カードの浮き上がり（ポインターデバイスのみ）---- */
+@media (hover: hover) {
+  .salon-lp.mood-dark [class*="rounded-xl"],
+  .salon-lp.mood-dark [class*="rounded-2xl"] {
+    transition: transform 0.28s ease, box-shadow 0.28s ease;
+  }
+  .salon-lp.mood-dark [class*="rounded-xl"]:hover,
+  .salon-lp.mood-dark [class*="rounded-2xl"]:hover {
+    transform: translateY(-5px);
+    box-shadow: 0 18px 48px rgba(212, 150, 60, 0.14);
+  }
+}
