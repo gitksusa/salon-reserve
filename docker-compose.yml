@@ -81,6 +81,7 @@ services:
       API_BASE_URL:      "http://backend:8080"
       WATCHPACK_POLLING: "true"
       LINE_URL:          "${LINE_URL:-}"
+      DEMO_MODE:         "${DEMO_MODE:-true}"
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
