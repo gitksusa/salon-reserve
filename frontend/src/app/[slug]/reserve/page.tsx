@@ -1,47 +1,61 @@
 import type { Metadata } from 'next'
 import { fetchPublicSalon } from '@/lib/server/fetch-public-salon'
 import { DemoBanner } from '@/lib/demo'
+import { resolveMood } from '@/lib/salon/mood'
+import { pickMenuIds } from '@/lib/booking/menus'
+import BookingPage from '@/components/booking/BookingPage'
 
 export const dynamic = 'force-dynamic'
 
 type Props = {
   params: Promise<{ slug: string }>
+  searchParams: Promise<{ mood?: string; step?: string | string[]; menu?: string | string[] }>
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params
   if (!/^[a-z0-9-]+$/.test(slug)) return {}
   const noindex = process.env.DEMO_MODE === 'true'
+  const api = await fetchPublicSalon(slug)
   return {
-    title: `WEB予約`,
+    title: `WEB予約 | ${api.tenant.name}`,
     robots: noindex ? { index: false, follow: false } : undefined,
   }
 }
 
-export default async function ReservePage({ params }: Props) {
+export default async function ReservePage({ params, searchParams }: Props) {
   const { slug } = await params
+  const sp = await searchParams
 
+  const DEMO_MODE = process.env.DEMO_MODE === 'true'
+
+  // fetchPublicSalon calls notFound() on 404
   const api = await fetchPublicSalon(slug)
+
+  const mood = resolveMood(api.site.mood, typeof sp.mood === 'string' ? sp.mood : undefined, DEMO_MODE)
+
+  // Parse and validate step/menu params from URL
+  const rawMenu = sp.menu
+  const menuArr = Array.isArray(rawMenu) ? rawMenu : rawMenu ? [rawMenu] : []
+  const validMenuIds = pickMenuIds(menuArr, api.menus)
+
+  const rawStep = Array.isArray(sp.step) ? sp.step[0] : sp.step
+  const initialStep: 'menu' | 'time' =
+    rawStep === 'time' && validMenuIds.length > 0 ? 'time' : 'menu'
 
   return (
     <>
       <DemoBanner />
-      <main
-        className="min-h-screen flex items-center justify-center p-6"
-        style={{ paddingTop: 'calc(1.5rem + var(--demo-banner-h, 0px))' }}
-      >
-        <div className="max-w-md w-full text-center space-y-4">
-          <h1 className="text-2xl font-light tracking-widest">WEB予約</h1>
-          <p className="text-sm text-gray-500">{api.tenant.name}</p>
-          <p className="text-sm text-gray-400">予約フォームは準備中です。</p>
-          <a
-            href={`/${slug}`}
-            className="inline-block mt-4 text-sm underline underline-offset-2"
-          >
-            ← サロントップに戻る
-          </a>
-        </div>
-      </main>
+      <BookingPage
+        slug={slug}
+        tenantName={api.tenant.name}
+        phone={api.tenant.phoneNumber ?? undefined}
+        menus={api.menus}
+        mood={mood}
+        demoMode={DEMO_MODE}
+        initialStep={initialStep}
+        initialMenuIds={validMenuIds}
+      />
     </>
   )
 }

@@ -4,6 +4,7 @@ import TrustTemplatePage from '@/components/salon/templates/TrustTemplatePage'
 import { loadContentTemplate, buildSiteContent } from '@/lib/salon/load-site-content'
 import { fetchPublicSalon } from '@/lib/server/fetch-public-salon'
 import { DemoBanner } from '@/lib/demo'
+import { resolveMood } from '@/lib/salon/mood'
 
 export const dynamic = 'force-dynamic'
 
@@ -40,9 +41,7 @@ export default async function SalonPage({ params, searchParams }: Props) {
   const template = loadContentTemplate(slug)
   const { content, images } = buildSiteContent(api, template, lineUrl)
 
-  const VALID_MOODS = ['cream', 'russet', 'dark']
-  const moodFromParam = DEMO_MODE && moodParam && VALID_MOODS.includes(moodParam) ? moodParam : undefined
-  const moodClass = moodFromParam === 'cream' ? undefined : (moodFromParam ?? (api.site.mood ?? undefined))
+  const moodClass = resolveMood(api.site.mood, moodParam, DEMO_MODE)
 
   return (
     <>

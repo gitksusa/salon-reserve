@@ -1,4 +1,5 @@
 import 'server-only'
+import { formatPrice, formatDuration } from '@/lib/salon/format'
 import type {
   SiteContent,
   ContentTemplate,
@@ -74,14 +75,6 @@ const WEEKDAY_NAMES = ['日曜', '月曜', '火曜', '水曜', '木曜', '金曜
 function formatClosedDays(days: number[]): string {
   if (days.length === 0) return 'なし'
   return days.map((d) => WEEKDAY_NAMES[d] ?? `${d}曜`).join('・')
-}
-
-function formatPrice(yen: number): string {
-  return `¥${yen.toLocaleString('ja-JP')}（税込）`
-}
-
-function formatDuration(minutes: number): string {
-  return `${minutes}分`
 }
 
 export function loadContentTemplate(slug: string): ContentTemplate {
