@@ -34,7 +34,8 @@ func main() {
 	publicHandler := handler.NewPublicHandler(publicRepo, time.Now)
 
 	router := gin.New()
-	router.Use(gin.Logger(), gin.Recovery())
+	// Query strings are not logged: they can hold anything a visitor typed
+	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true}), gin.Recovery())
 
 	trustedProxies := parseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
 	if err := router.SetTrustedProxies(trustedProxies); err != nil {
@@ -49,6 +50,7 @@ func main() {
 		{
 			public.GET("/tenants/:slug", publicHandler.GetTenant)
 			public.GET("/tenants/:slug/availability", publicHandler.GetAvailability)
+			public.POST("/tenants/:slug/reservations", publicHandler.CreateReservation)
 		}
 
 		auth := api.Group("/auth")
