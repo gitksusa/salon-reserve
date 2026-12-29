@@ -239,7 +239,7 @@
 | `/` | ルート。`DEMO_MODE=true`なら`/sample-nail`へリダイレクト、それ以外は`/login`へ | なし |
 | `/login` | オーナーログイン | なし |
 | `/{slug}` | 店舗HP（公開） | なし |
-| `/{slug}/reserve` | WEB予約フォーム（準備中） | なし |
+| `/{slug}/reserve` | WEB予約（今はメニューと日時の選択まで） | なし |
 | `/api/public/tenants/{slug}` | 店舗公開情報API（mood・予約設定・スタッフ・メニュー） | なし |
 | `/api/public/tenants/{slug}/availability` | 空き時間API（メニュー・日付で7日分の枠を返す） | なし |
 | `/api/auth/login` | ログイン | なし |
