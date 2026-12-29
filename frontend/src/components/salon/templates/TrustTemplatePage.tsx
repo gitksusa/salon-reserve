@@ -1,7 +1,7 @@
 import "@/styles/salon-lp.css"
 import Image from "next/image"
-import { Shippori_Mincho, Dancing_Script, Prata } from "next/font/google"
 import type { SiteInfo, SiteContent, PublicSalonImages } from "@/types/site-content"
+import { fontVariables } from "@/lib/salon/fonts"
 import SalonHeader from "@/components/salon/shared/SalonHeader"
 import StickyBookingBar from "@/components/salon/shared/StickyBookingBar"
 import HamburgerMenu from "@/components/salon/shared/HamburgerMenu"
@@ -17,27 +17,6 @@ import VoiceBlock from "@/components/salon/blocks/VoiceBlock"
 import FaqBlock from "@/components/salon/blocks/FaqBlock"
 import ReservationBlock from "@/components/salon/blocks/ReservationBlock"
 import AccessBlock from "@/components/salon/blocks/AccessBlock"
-
-const mincho = Shippori_Mincho({
-  subsets: ["latin"],
-  weight: ["400", "500"],
-  variable: "--font-mincho",
-  display: "swap",
-})
-
-const dancing = Dancing_Script({
-  subsets: ["latin"],
-  weight: ["400"],
-  variable: "--font-dancing",
-  display: "swap",
-})
-
-const prata = Prata({
-  subsets: ["latin"],
-  weight: ["400"],
-  variable: "--font-prata",
-  display: "swap",
-})
 
 type Props = {
   siteInfo: SiteInfo
@@ -114,7 +93,7 @@ export default function TrustTemplatePage({ siteInfo, sections, images, mood }: 
 
   return (
     <div
-      className={`salon-lp ${moodClass} ${mincho.variable} ${dancing.variable} ${prata.variable} pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:pb-0`}
+      className={`salon-lp ${moodClass} ${fontVariables()} pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:pb-0`}
     >
       {voiceBg && (
         <div
