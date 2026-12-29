@@ -154,6 +154,7 @@ jobs:
             test "${actual}" = "$3"
           }
           check "login page" "${web_url}/login" 200
+          check "salon page" "${web_url}/sample-nail" 200
           check "API through web, not logged in" "${web_url}/api/auth/me" 401
           check "API called directly" "${api_url}/api/auth/me" 403
           echo "Deployed: ${web_url}" >> "${GITHUB_STEP_SUMMARY}"
