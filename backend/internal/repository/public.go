@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/lib/pq"
 
@@ -14,6 +15,10 @@ var ErrNotFound = errors.New("not found")
 
 type PublicRepository interface {
 	GetPublicTenant(ctx context.Context, slug string) (*model.PublicTenant, error)
+	GetAvailabilitySettings(ctx context.Context, slug string) (*model.AvailabilitySettings, error)
+	GetMenusForAvailability(ctx context.Context, tenantID string, menuIDs []string) ([]model.MenuAvail, error)
+	GetActiveStaffIDs(ctx context.Context, tenantID string) ([]string, error)
+	GetReservationsInWindow(ctx context.Context, tenantID string, from, to time.Time) ([]model.ReservationBusy, error)
 }
 
 type postgresPublicRepository struct {
@@ -144,6 +149,102 @@ func (r *postgresPublicRepository) loadMenus(ctx context.Context, tenantID strin
 			return nil, err
 		}
 		list = append(list, m)
+	}
+	return list, rows.Err()
+}
+
+func (r *postgresPublicRepository) GetAvailabilitySettings(ctx context.Context, slug string) (*model.AvailabilitySettings, error) {
+	var s model.AvailabilitySettings
+	var cw pq.Int64Array
+	err := r.db.QueryRowContext(ctx, `
+		SELECT
+			t.id,
+			EXTRACT(EPOCH FROM bs.open_time)::int / 60,
+			EXTRACT(EPOCH FROM bs.close_time)::int / 60,
+			bs.closed_weekdays,
+			bs.web_cutoff_hours
+		FROM tenants t
+		JOIN tenant_booking_settings bs ON bs.tenant_id = t.id
+		WHERE t.slug = $1 AND t.deleted_at IS NULL
+	`, slug).Scan(&s.TenantID, &s.OpenMinutes, &s.CloseMinutes, &cw, &s.CutoffHours)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.ClosedWeekdays = make([]int, len(cw))
+	for i, v := range cw {
+		s.ClosedWeekdays[i] = int(v)
+	}
+	return &s, nil
+}
+
+func (r *postgresPublicRepository) GetMenusForAvailability(ctx context.Context, tenantID string, menuIDs []string) ([]model.MenuAvail, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT price, duration_minutes
+		FROM menus
+		WHERE tenant_id = $1 AND id = ANY($2) AND is_active = true AND deleted_at IS NULL
+	`, tenantID, pq.Array(menuIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := []model.MenuAvail{}
+	for rows.Next() {
+		var m model.MenuAvail
+		if err := rows.Scan(&m.Price, &m.DurationMinutes); err != nil {
+			return nil, err
+		}
+		list = append(list, m)
+	}
+	return list, rows.Err()
+}
+
+func (r *postgresPublicRepository) GetActiveStaffIDs(ctx context.Context, tenantID string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id FROM staff
+		WHERE tenant_id = $1 AND is_active = true AND deleted_at IS NULL
+	`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (r *postgresPublicRepository) GetReservationsInWindow(ctx context.Context, tenantID string, from, to time.Time) ([]model.ReservationBusy, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT staff_id, start_at, end_at
+		FROM reservations
+		WHERE tenant_id = $1
+		  AND status IN ('confirmed', 'completed')
+		  AND deleted_at IS NULL
+		  AND start_at < $3
+		  AND end_at > $2
+	`, tenantID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []model.ReservationBusy
+	for rows.Next() {
+		var rb model.ReservationBusy
+		if err := rows.Scan(&rb.StaffID, &rb.StartAt, &rb.EndAt); err != nil {
+			return nil, err
+		}
+		list = append(list, rb)
 	}
 	return list, rows.Err()
 }
