@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -30,7 +31,7 @@ func main() {
 
 	authHandler := handler.NewAuthHandler(userRepo, tenantRepo, jwtKey, cookieDomain, cookieSecure)
 	tenantHandler := handler.NewTenantHandler()
-	publicHandler := handler.NewPublicHandler(publicRepo)
+	publicHandler := handler.NewPublicHandler(publicRepo, time.Now)
 
 	router := gin.New()
 	router.Use(gin.Logger(), gin.Recovery())
@@ -47,6 +48,7 @@ func main() {
 		public := api.Group("/public")
 		{
 			public.GET("/tenants/:slug", publicHandler.GetTenant)
+			public.GET("/tenants/:slug/availability", publicHandler.GetAvailability)
 		}
 
 		auth := api.Group("/auth")

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -57,7 +58,7 @@ func TestPublicGetTenant_Full(t *testing.T) {
 	require.NoError(t, err)
 
 	publicRepo := repository.NewPublicRepository(db)
-	publicH := handler.NewPublicHandler(publicRepo)
+	publicH := handler.NewPublicHandler(publicRepo, time.Now)
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -170,7 +171,7 @@ func TestPublicGetTenant_CrossTenantIsolation(t *testing.T) {
 	require.NoError(t, err)
 
 	publicRepo := repository.NewPublicRepository(db)
-	publicH := handler.NewPublicHandler(publicRepo)
+	publicH := handler.NewPublicHandler(publicRepo, time.Now)
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -229,7 +230,7 @@ func TestPublicGetTenant_InactiveAndDeletedHidden(t *testing.T) {
 	require.NoError(t, err)
 
 	publicRepo := repository.NewPublicRepository(db)
-	publicH := handler.NewPublicHandler(publicRepo)
+	publicH := handler.NewPublicHandler(publicRepo, time.Now)
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -268,7 +269,7 @@ func TestPublicGetTenant_404Cases(t *testing.T) {
 	applySchema(t, db)
 
 	publicRepo := repository.NewPublicRepository(db)
-	publicH := handler.NewPublicHandler(publicRepo)
+	publicH := handler.NewPublicHandler(publicRepo, time.Now)
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -324,7 +325,7 @@ func TestPublicGetTenant_EmptyArrays(t *testing.T) {
 	require.NoError(t, err)
 
 	publicRepo := repository.NewPublicRepository(db)
-	publicH := handler.NewPublicHandler(publicRepo)
+	publicH := handler.NewPublicHandler(publicRepo, time.Now)
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

@@ -2,6 +2,43 @@ package model
 
 import "time"
 
+type AvailabilitySettings struct {
+	TenantID       string
+	OpenMinutes    int
+	CloseMinutes   int
+	ClosedWeekdays []int
+	CutoffHours    int
+}
+
+type MenuAvail struct {
+	Price           int
+	DurationMinutes int
+}
+
+type ReservationBusy struct {
+	StaffID string
+	StartAt time.Time
+	EndAt   time.Time
+}
+
+type AvailabilityResponse struct {
+	From         string     `json:"from"`
+	TotalMinutes int        `json:"totalMinutes"`
+	TotalPrice   int        `json:"totalPrice"`
+	Days         []AvailDay `json:"days"`
+}
+
+type AvailDay struct {
+	Date    string      `json:"date"`
+	Weekday int         `json:"weekday"`
+	Slots   []AvailSlot `json:"slots"`
+}
+
+type AvailSlot struct {
+	Time   string `json:"time"`
+	Status string `json:"status"`
+}
+
 type User struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
