@@ -3,6 +3,8 @@ package booking
 import (
 	"slices"
 	"time"
+
+	"github.com/gitksusa/salon-reserve/backend/internal/model"
 )
 
 type SlotStatus string
@@ -87,6 +89,33 @@ func SlotResult(p Params, start time.Time) SlotStatus {
 		return StatusFew
 	}
 	return StatusAvailable
+}
+
+// BusyByStaff groups reserved times by active staff member. Reservations of
+// staff who are not in staffIDs are ignored.
+func BusyByStaff(staffIDs []string, reserved []model.ReservationBusy) map[string][]Interval {
+	busy := make(map[string][]Interval, len(staffIDs))
+	for _, id := range staffIDs {
+		busy[id] = nil
+	}
+	for _, r := range reserved {
+		if _, ok := busy[r.StaffID]; ok {
+			busy[r.StaffID] = append(busy[r.StaffID], Interval{Start: r.StartAt, End: r.EndAt})
+		}
+	}
+	return busy
+}
+
+// FirstFreeStaff returns the first of staffIDs who is free from start for
+// p.TotalMinutes, or false when nobody is.
+func FirstFreeStaff(p Params, staffIDs []string, start time.Time) (string, bool) {
+	end := start.Add(time.Duration(p.TotalMinutes) * time.Minute)
+	for _, id := range staffIDs {
+		if !hasOverlap(start, end, p.Busy[id]) {
+			return id, true
+		}
+	}
+	return "", false
 }
 
 // midnightJST returns 00:00 JST of the day that contains t.

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/gitksusa/salon-reserve/backend/internal/booking"
+	"github.com/gitksusa/salon-reserve/backend/internal/model"
 )
 
 var jst = time.FixedZone("Asia/Tokyo", 9*60*60)
@@ -149,5 +150,33 @@ func TestBuildTable(t *testing.T) {
 	assert.Len(t, days[3].Slots, 18)
 	for _, s := range days[3].Slots {
 		assert.Equal(t, booking.StatusClosed, s.Status)
+	}
+}
+
+func TestBusyByStaffAndFirstFreeStaff(t *testing.T) {
+	reserved := []model.ReservationBusy{
+		{StaffID: "a", StartAt: at("2027-01-08 10:00"), EndAt: at("2027-01-08 11:00")},
+		{StaffID: "left", StartAt: at("2027-01-08 10:00"), EndAt: at("2027-01-08 11:00")},
+	}
+	staff := []string{"a", "b", "c"}
+	p := booking.Params{TotalMinutes: 60, Busy: booking.BusyByStaff(staff, reserved)}
+
+	// Everyone active is listed, and staff who are no longer active are not
+	if len(p.Busy) != 3 || len(p.Busy["a"]) != 1 || len(p.Busy["b"]) != 0 {
+		t.Fatalf("unexpected busy times: %v", p.Busy)
+	}
+	for _, tt := range []struct {
+		start string
+		staff []string
+		want  string
+	}{
+		{"2027-01-08 10:30", staff, "b"},
+		{"2027-01-08 11:00", staff, "a"},
+		{"2027-01-08 10:30", []string{"a"}, ""},
+	} {
+		got, ok := booking.FirstFreeStaff(p, tt.staff, at(tt.start))
+		if got != tt.want || ok != (tt.want != "") {
+			t.Errorf("%s %v: got %q, %v", tt.start, tt.staff, got, ok)
+		}
 	}
 }

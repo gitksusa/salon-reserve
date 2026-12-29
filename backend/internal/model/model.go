@@ -99,3 +99,45 @@ type PublicMenu struct {
 	Price           int     `json:"price"`
 	DurationMinutes int     `json:"durationMinutes"`
 }
+
+// MenuRow is returned by the shared menu query used by both availability and reservation.
+type MenuRow struct {
+	ID              string
+	Name            string
+	Price           int
+	DurationMinutes int
+}
+
+// CreateReservationInput carries all validated inputs for reservation creation.
+type CreateReservationInput struct {
+	TenantID       string
+	MenuIDs        []string
+	StartAt        time.Time
+	TotalMinutes   int    // from client, comparison only
+	TotalPrice     int    // from client, comparison only
+	NameKana       string // "セイ メイ" combined
+	Phone          string // normalized digits only
+	Email          string
+	ContactMethod  string
+	VisitType      string
+	RequestNote    *string
+	IdempotencyKey string
+}
+
+// ReservationItem is a single menu item in the reservation response.
+type ReservationItem struct {
+	Name            string `json:"name"`
+	Price           int    `json:"price"`
+	DurationMinutes int    `json:"durationMinutes"`
+}
+
+// ReservationInfo is the reservation data returned in the API response.
+type ReservationInfo struct {
+	Date         string            `json:"date"`
+	StartTime    string            `json:"startTime"`
+	EndTime      string            `json:"endTime"`
+	StaffName    string            `json:"staffName"`
+	Menus        []ReservationItem `json:"menus"`
+	TotalMinutes int               `json:"totalMinutes"`
+	TotalPrice   int               `json:"totalPrice"`
+}
