@@ -25,6 +25,7 @@ func main() {
 	userRepo := repository.NewUserRepository(db)
 	tenantRepo := repository.NewTenantRepository(db)
 	publicRepo := repository.NewPublicRepository(db)
+	menuRepo := repository.NewMenuRepository(db)
 
 	cookieDomain := os.Getenv("COOKIE_DOMAIN")
 	cookieSecure := os.Getenv("APP_ENV") == "production"
@@ -32,6 +33,7 @@ func main() {
 	authHandler := handler.NewAuthHandler(userRepo, tenantRepo, jwtKey, cookieDomain, cookieSecure)
 	tenantHandler := handler.NewTenantHandler()
 	publicHandler := handler.NewPublicHandler(publicRepo, time.Now)
+	menuHandler := handler.NewMenuHandler(menuRepo)
 
 	router := gin.New()
 	// Query strings are not logged: they can hold anything a visitor typed
@@ -69,6 +71,13 @@ func main() {
 				middleware.RequireTenant(tenantRepo),
 				tenantHandler.Dashboard,
 			)
+
+			adminMenus := authorized.Group("/admin/tenants/:slug",
+				middleware.RequireTenant(tenantRepo),
+			)
+			adminMenus.GET("/menus", menuHandler.ListMenus)
+			adminMenus.POST("/menus", menuHandler.CreateMenu)
+			adminMenus.PUT("/menus/:menuId", menuHandler.UpdateMenu)
 		}
 	}
 

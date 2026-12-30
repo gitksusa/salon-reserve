@@ -19,6 +19,7 @@ var ErrSlotUnavailable = errors.New("slot unavailable")
 var ErrPhoneOnly = errors.New("phone only")
 var ErrLimitReached = errors.New("limit reached")
 var ErrBusy = errors.New("busy")
+var ErrTooManyMenus = errors.New("too many menus")
 
 // sqlQuerier abstracts *sql.DB and *sql.Tx so SQL helpers can be shared.
 type sqlQuerier interface {
