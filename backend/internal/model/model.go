@@ -192,3 +192,104 @@ type ReservationInfo struct {
 	TotalMinutes int               `json:"totalMinutes"`
 	TotalPrice   int               `json:"totalPrice"`
 }
+
+// CustomerSearch says which customers to list. Empty fields are not used.
+type CustomerSearch struct {
+	NameKana   string // part of the name in katakana, without spaces
+	Name       string // the same words, but with hiragana as typed
+	Phone      string // digits only
+	ExactPhone bool   // compare all digits, not a part of them
+	Page       int    // from 1
+}
+
+// CustomerSummary is one row in the customer search result.
+type CustomerSummary struct {
+	ID            string  `json:"id"`
+	NameKana      string  `json:"nameKana"`
+	Name          *string `json:"name"`
+	Phone         *string `json:"phone"`
+	LastVisitedOn *string `json:"lastVisitedOn"`
+	VisitCount    int     `json:"visitCount"`
+}
+
+// CustomerSamePhone is a customer with the same phone number.
+type CustomerSamePhone struct {
+	ID       string `json:"id"`
+	NameKana string `json:"nameKana"`
+}
+
+// CustomerInfo is the basic info of one customer.
+type CustomerInfo struct {
+	ID             string  `json:"id"`
+	NameKana       string  `json:"nameKana"`
+	Name           *string `json:"name"`
+	Phone          *string `json:"phone"`
+	Email          *string `json:"email"`
+	CounselingNote *string `json:"counselingNote"`
+	Note           *string `json:"note"`
+}
+
+// CustomerDetail is the full response for one customer.
+type CustomerDetail struct {
+	Customer  CustomerInfo        `json:"customer"`
+	SamePhone []CustomerSamePhone `json:"samePhone"`
+	Upcoming  []AdminReservation  `json:"upcoming"`
+	Records   []TreatmentRecord   `json:"records"`
+	Staff     []AdminStaffRef     `json:"staff"`
+	Menus     []AdminMenuRef      `json:"menus"`
+}
+
+// TreatmentRecord is one treatment record in the customer response.
+type TreatmentRecord struct {
+	ID            string                `json:"id"`
+	VisitedOn     string                `json:"visitedOn"`
+	StaffID       string                `json:"staffId"`
+	StaffName     string                `json:"staffName"`
+	TotalPrice    *int                  `json:"totalPrice"`
+	Content       *string               `json:"content"`
+	Note          *string               `json:"note"`
+	RequestNote   *string               `json:"requestNote"`
+	ReservationID *string               `json:"reservationId"`
+	UpdatedAt     string                `json:"updatedAt"`
+	Items         []TreatmentRecordItem `json:"items"`
+}
+
+// TreatmentRecordItem is one item in a treatment record.
+type TreatmentRecordItem struct {
+	MenuID          *string `json:"menuId"`
+	Name            string  `json:"name"`
+	Price           int     `json:"price"`
+	DurationMinutes *int    `json:"durationMinutes"`
+}
+
+// AdminStaffRef is a staff reference used in the admin customer API.
+type AdminStaffRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// AdminMenuRef is a menu reference used in the admin customer API.
+type AdminMenuRef struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Price           int    `json:"price"`
+	DurationMinutes int    `json:"durationMinutes"`
+}
+
+// TreatmentRecordInput holds validated inputs for treatment record update.
+type TreatmentRecordInput struct {
+	UpdatedAt  string // what the record had when it was opened
+	StaffID    string
+	TotalPrice *int
+	Content    *string
+	Note       *string
+	Items      []TreatmentRecordItemInput
+}
+
+// TreatmentRecordItemInput holds one item in a treatment record update.
+type TreatmentRecordItemInput struct {
+	MenuID          *string
+	Name            string
+	Price           int
+	DurationMinutes *int
+}

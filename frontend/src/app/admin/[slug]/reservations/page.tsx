@@ -72,13 +72,15 @@ function problemFor(status: number): Problem {
 
 type CardProps = {
   res: AdminReservation
+  slug: string
   showDate?: boolean
+  message: string
   problem: Problem | undefined
   onAction: (action: Action) => void
   onReload: () => void
 }
 
-function ReservationCard({ res, showDate = false, problem, onAction, onReload }: CardProps) {
+function ReservationCard({ res, slug, showDate = false, message, problem, onAction, onReload }: CardProps) {
   const when = `${showDate ? jaDate(res.date) : ''}${timeRange(res)}`
 
   if (res.kind === 'block') {
@@ -111,16 +113,33 @@ function ReservationCard({ res, showDate = false, problem, onAction, onReload }:
             {res.isNominated && '（指名）'}
           </p>
         </div>
-        {action && (
-          <SecondaryButton
-            id={`action-${res.id}`}
-            type="button"
-            onClick={() => onAction(action)}
-            className="mt-2 w-full sm:mt-0 sm:w-auto sm:shrink-0"
-          >
-            {action === 'complete' ? '来店完了にする' : '来店完了を取り消す'}
-          </SecondaryButton>
-        )}
+        <div className="mt-2 sm:mt-0 sm:shrink-0">
+          <div className="flex gap-2">
+            {res.customerId && (
+              <Link
+                href={`/admin/${slug}/customers/${res.customerId}`}
+                className="min-h-[44px] shrink-0 flex items-center justify-center border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-sm font-medium px-3 sm:px-5 rounded transition-colors"
+              >
+                顧客情報
+              </Link>
+            )}
+            {action && (
+              <SecondaryButton
+                id={`action-${res.id}`}
+                type="button"
+                onClick={() => onAction(action)}
+                className="flex-1 px-3! sm:px-5!"
+              >
+                {action === 'complete' ? '来店完了にする' : '来店完了を取り消す'}
+              </SecondaryButton>
+            )}
+          </div>
+          {message && (
+            <p aria-hidden className="mt-1 text-xs text-green-700 sm:text-right">
+              {message}
+            </p>
+          )}
+        </div>
       </div>
 
       <details>
@@ -179,7 +198,7 @@ function ConfirmDialog({ res, action, isEarly, submitting, onConfirm, onClose }:
   const note =
     action === 'complete'
       ? '予約の内容で施術記録を作ります。'
-      : '自動で作った施術記録も削除されます。'
+      : 'この予約の施術記録は、直した内容も含めて削除されます。'
 
   return (
     <Dialog ref={dialogRef} label={title} submitting={submitting} onClose={onClose}>
@@ -230,7 +249,8 @@ function Reservations() {
   const [loading, setLoading] = useState(true)
   const [loadFailed, setLoadFailed] = useState(false)
   const [problems, setProblems] = useState<Record<string, Problem>>({})
-  const [message, setMessage] = useState('')
+  // Shown below the button of that reservation
+  const [message, setMessage] = useState<{ id: string; text: string } | null>(null)
   const [confirming, setConfirming] = useState<Omit<ConfirmProps, 'submitting' | 'onConfirm' | 'onClose'> | null>(null)
   const [submitting, setSubmitting] = useState(false)
   // the reservation whose button gets the focus next
@@ -242,7 +262,7 @@ function Reservations() {
     const request = new AbortController()
     requestRef.current = request
     setLoading(true)
-    setMessage('')
+    setMessage(null)
 
     const result = isRecent
       ? await listRecentReservations(slug, request.signal)
@@ -272,7 +292,7 @@ function Reservations() {
 
   function openConfirm(res: AdminReservation, action: Action) {
     const startsAt = Date.parse(`${res.date}T${res.startTime}:00+09:00`)
-    setMessage('')
+    setMessage(null)
     setFocusId(null)
     setProblems((prev) => {
       const next = { ...prev }
@@ -295,6 +315,10 @@ function Reservations() {
       return
     }
     const updated = result.data.reservation
+    if (action === 'complete' && updated.customerId && updated.treatmentRecordId) {
+      router.push(`/admin/${slug}/customers/${updated.customerId}?record=${updated.treatmentRecordId}`)
+      return
+    }
     setShown(
       (prev) =>
         prev && {
@@ -302,7 +326,10 @@ function Reservations() {
           reservations: prev.reservations.map((r) => (r.id === updated.id ? updated : r)),
         },
     )
-    setMessage(action === 'complete' ? '来店完了にしました。' : '来店完了を取り消しました。')
+    setMessage({
+      id: updated.id,
+      text: action === 'complete' ? '来店完了にしました。' : '来店完了を取り消しました。',
+    })
     setFocusId(updated.id)
   }
 
@@ -310,7 +337,9 @@ function Reservations() {
     <ReservationCard
       key={res.id}
       res={res}
+      slug={slug}
       showDate={showDate}
+      message={message?.id === res.id ? message.text : ''}
       problem={problems[res.id]}
       onAction={(action) => openConfirm(res, action)}
       onReload={async () => {
@@ -334,12 +363,8 @@ function Reservations() {
       </nav>
 
       {/* Always present, so that screen readers notice the new text */}
-      <div role="status">
-        {message && (
-          <p className="text-sm text-green-700 bg-green-50 border border-green-200 rounded px-3 py-2 mb-4">
-            {message}
-          </p>
-        )}
+      <div role="status" className="sr-only">
+        {message?.text}
       </div>
 
       {loading && !shown && <p className="text-sm text-gray-500">読み込み中...</p>}

@@ -30,16 +30,8 @@ func NewAdminReservationHandler(repo repository.AdminReservationRepository, now 
 }
 
 func (h *AdminReservationHandler) applyMask(r *model.AdminReservation) {
-	if !h.maskContacts {
-		return
-	}
-	if r.Phone != nil {
-		masked := maskPhone(*r.Phone)
-		r.Phone = &masked
-	}
-	if r.Email != nil {
-		masked := maskEmail(*r.Email)
-		r.Email = &masked
+	if h.maskContacts {
+		maskReservation(r)
 	}
 }
 

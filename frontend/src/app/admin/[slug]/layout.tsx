@@ -72,6 +72,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   if (!data) return null
 
   const reservationsPath = `/admin/${params.slug}/reservations`
+  const customersPath = `/admin/${params.slug}/customers`
   const menusPath = `/admin/${params.slug}/menus`
 
   return (
@@ -104,6 +105,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             className="min-h-[44px] flex items-center px-4 text-sm border-b-2 transition-colors aria-[current=page]:border-blue-600 aria-[current=page]:text-blue-600 border-transparent text-gray-600 hover:text-gray-900"
           >
             予約
+          </Link>
+          <Link
+            href={customersPath}
+            aria-current={pathname.startsWith(customersPath) ? 'page' : undefined}
+            className="min-h-[44px] flex items-center px-4 text-sm border-b-2 transition-colors aria-[current=page]:border-blue-600 aria-[current=page]:text-blue-600 border-transparent text-gray-600 hover:text-gray-900"
+          >
+            顧客
           </Link>
           <Link
             href={menusPath}
