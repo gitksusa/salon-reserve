@@ -264,6 +264,9 @@
 | `/api/auth/logout` | ログアウト | Cookie |
 | `/api/auth/me` | ログイン中ユーザー情報 | Cookie |
 | `/api/admin/tenants/{slug}` | テナントダッシュボード | Cookie + 所属確認 |
+| `/admin/{slug}` | 管理画面（今は`/admin/{slug}/menus`へ移る） | Cookie + 所属確認 |
+| `/admin/{slug}/menus` | メニュー管理 | Cookie + 所属確認 |
+| `/api/admin/tenants/{slug}/menus` | メニューの一覧・追加（GET、POST）。`/{menuId}`で変更（PUT） | Cookie + 所属確認 |
 | `/healthz` | ヘルスチェック（APIサーバー） | なし |
 
 ## 10. デモ環境
