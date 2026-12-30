@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { AdminMenu, listMenus, createMenu, updateMenu, MenuBody } from '@/lib/admin/api'
 import { formatPrice, formatDuration } from '@/lib/salon/format'
-import { PrimaryButton, SecondaryButton, Field, ApiErrorMessage, inputStyle } from '@/components/admin/ui'
+import { PrimaryButton, SecondaryButton, Field, ApiErrorMessage, inputStyle, Dialog, DialogHandle } from '@/components/admin/ui'
 
 // ---------- form helpers ----------
 
@@ -85,7 +85,7 @@ type MenuDialogProps = {
 }
 
 function MenuDialog({ mode, slug, onClose, onSaved }: MenuDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null)
+  const dialogRef = useRef<DialogHandle>(null)
   const firstInputRef = useRef<HTMLInputElement>(null)
   const savedRef = useRef(false)
   const [submitting, setSubmitting] = useState(false)
@@ -106,7 +106,6 @@ function MenuDialog({ mode, slug, onClose, onSaved }: MenuDialogProps) {
   const [values, setValues] = useState<FormValues>(initial)
 
   useEffect(() => {
-    dialogRef.current?.showModal()
     firstInputRef.current?.focus()
   }, [])
 
@@ -116,21 +115,11 @@ function MenuDialog({ mode, slug, onClose, onSaved }: MenuDialogProps) {
     if (first) document.getElementById(`menu-field-${first}`)?.focus()
   }, [fieldErrors])
 
-  useEffect(() => {
-    const dialog = dialogRef.current
-    if (!dialog) return
-    const handleCancel = (e: Event) => {
-      if (submitting) e.preventDefault()
-    }
-    dialog.addEventListener('cancel', handleCancel)
-    return () => dialog.removeEventListener('cancel', handleCancel)
-  }, [submitting])
-
   function set(key: keyof FormValues, value: string | boolean) {
     setValues((v) => ({ ...v, [key]: value }))
   }
 
-  function handleNativeClose() {
+  function handleClose() {
     if (!savedRef.current) onClose()
   }
 
@@ -182,123 +171,120 @@ function MenuDialog({ mode, slug, onClose, onSaved }: MenuDialogProps) {
   }
 
   return (
-    <dialog
+    <Dialog
       ref={dialogRef}
-      className="m-auto w-full max-w-lg rounded-lg shadow-xl p-0 backdrop:bg-black/40"
-      onClose={handleNativeClose}
-      // Some browsers close on the second Escape even when "cancel" is prevented
-      {...{ closedby: submitting ? 'none' : 'closerequest' }}
+      label={mode.kind === 'add' ? 'メニューを追加' : 'メニューを編集'}
+      submitting={submitting}
+      onClose={handleClose}
     >
-      <div className="px-6 py-5">
-        <h2 className="text-base font-semibold text-gray-800 mb-4">
-          {mode.kind === 'add' ? 'メニューを追加' : 'メニューを編集'}
-        </h2>
+      <h2 className="text-base font-semibold text-gray-800 mb-4">
+        {mode.kind === 'add' ? 'メニューを追加' : 'メニューを編集'}
+      </h2>
 
-        {mode.kind === 'edit' && (
-          <p className="text-sm text-gray-600 bg-blue-50 border border-blue-200 rounded px-3 py-2 mb-4">
-            変更は、次の予約から使われます。すでにある予約の内容は変わりません。
-          </p>
-        )}
+      {mode.kind === 'edit' && (
+        <p className="text-sm text-gray-600 bg-blue-50 border border-blue-200 rounded px-3 py-2 mb-4">
+          変更は、次の予約から使われます。すでにある予約の内容は変わりません。
+        </p>
+      )}
 
-        {apiError && (
-          <div className="mb-4">
-            <ApiErrorMessage message={apiError} />
-          </div>
-        )}
+      {apiError && (
+        <div className="mb-4">
+          <ApiErrorMessage message={apiError} />
+        </div>
+      )}
 
-        <form onSubmit={handleSubmit} noValidate className="space-y-4">
-          <Field id="menu-field-name" label="メニュー名" required error={fieldErrors.name}>
-            <input
-              ref={firstInputRef}
-              id="menu-field-name"
-              type="text"
-              value={values.name}
-              onChange={(e) => set('name', e.target.value)}
-              aria-invalid={!!fieldErrors.name}
-              aria-describedby={fieldErrors.name ? 'menu-field-name-error' : undefined}
-              disabled={submitting}
-              className={inputStyle}
-            />
-          </Field>
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
+        <Field id="menu-field-name" label="メニュー名" required error={fieldErrors.name}>
+          <input
+            ref={firstInputRef}
+            id="menu-field-name"
+            type="text"
+            value={values.name}
+            onChange={(e) => set('name', e.target.value)}
+            aria-invalid={!!fieldErrors.name}
+            aria-describedby={fieldErrors.name ? 'menu-field-name-error' : undefined}
+            disabled={submitting}
+            className={inputStyle}
+          />
+        </Field>
 
-          <Field id="menu-field-description" label="説明" error={fieldErrors.description}>
-            <textarea
-              id="menu-field-description"
-              value={values.description}
-              onChange={(e) => set('description', e.target.value)}
-              aria-invalid={!!fieldErrors.description}
-              aria-describedby={fieldErrors.description ? 'menu-field-description-error' : undefined}
-              disabled={submitting}
-              rows={3}
-              className={`${inputStyle} resize-y`}
-            />
-          </Field>
+        <Field id="menu-field-description" label="説明" error={fieldErrors.description}>
+          <textarea
+            id="menu-field-description"
+            value={values.description}
+            onChange={(e) => set('description', e.target.value)}
+            aria-invalid={!!fieldErrors.description}
+            aria-describedby={fieldErrors.description ? 'menu-field-description-error' : undefined}
+            disabled={submitting}
+            rows={3}
+            className={`${inputStyle} resize-y`}
+          />
+        </Field>
 
-          <Field id="menu-field-price" label="料金（税込・円）" required error={fieldErrors.price}>
-            <input
-              id="menu-field-price"
-              type="text"
-              inputMode="numeric"
-              value={values.price}
-              onChange={(e) => set('price', e.target.value)}
-              aria-invalid={!!fieldErrors.price}
-              aria-describedby={fieldErrors.price ? 'menu-field-price-error' : undefined}
-              disabled={submitting}
-              className={inputStyle}
-            />
-          </Field>
+        <Field id="menu-field-price" label="料金（税込・円）" required error={fieldErrors.price}>
+          <input
+            id="menu-field-price"
+            type="text"
+            inputMode="numeric"
+            value={values.price}
+            onChange={(e) => set('price', e.target.value)}
+            aria-invalid={!!fieldErrors.price}
+            aria-describedby={fieldErrors.price ? 'menu-field-price-error' : undefined}
+            disabled={submitting}
+            className={inputStyle}
+          />
+        </Field>
 
-          <Field
+        <Field
+          id="menu-field-durationMinutes"
+          label="時間（分）"
+          required
+          error={fieldErrors.durationMinutes}
+          hint="5分単位で入力してください。片付けの時間も含めます。"
+        >
+          <input
             id="menu-field-durationMinutes"
-            label="時間（分）"
-            required
-            error={fieldErrors.durationMinutes}
-            hint="5分単位で入力してください。片付けの時間も含めます。"
-          >
+            type="text"
+            inputMode="numeric"
+            value={values.durationMinutes}
+            onChange={(e) => set('durationMinutes', e.target.value)}
+            aria-invalid={!!fieldErrors.durationMinutes}
+            aria-describedby={`menu-field-durationMinutes-hint${
+              fieldErrors.durationMinutes ? ' menu-field-durationMinutes-error' : ''
+            }`}
+            disabled={submitting}
+            className={inputStyle}
+          />
+        </Field>
+
+        <div>
+          <label className="min-h-[44px] flex items-center gap-3 text-sm text-gray-700">
             <input
-              id="menu-field-durationMinutes"
-              type="text"
-              inputMode="numeric"
-              value={values.durationMinutes}
-              onChange={(e) => set('durationMinutes', e.target.value)}
-              aria-invalid={!!fieldErrors.durationMinutes}
-              aria-describedby={`menu-field-durationMinutes-hint${
-                fieldErrors.durationMinutes ? ' menu-field-durationMinutes-error' : ''
-              }`}
+              id="menu-field-isActive"
+              type="checkbox"
+              checked={values.isActive}
+              onChange={(e) => set('isActive', e.target.checked)}
               disabled={submitting}
-              className={inputStyle}
+              aria-describedby="menu-field-isActive-hint"
+              className="h-5 w-5 shrink-0"
             />
-          </Field>
+            WEB予約で受け付ける
+          </label>
+          <p id="menu-field-isActive-hint" className="text-xs text-gray-500">
+            外すと、HPと予約の画面に表示されません。
+          </p>
+        </div>
 
-          <div>
-            <label className="min-h-[44px] flex items-center gap-3 text-sm text-gray-700">
-              <input
-                id="menu-field-isActive"
-                type="checkbox"
-                checked={values.isActive}
-                onChange={(e) => set('isActive', e.target.checked)}
-                disabled={submitting}
-                aria-describedby="menu-field-isActive-hint"
-                className="h-5 w-5 shrink-0"
-              />
-              WEB予約で受け付ける
-            </label>
-            <p id="menu-field-isActive-hint" className="text-xs text-gray-500">
-              外すと、HPと予約の画面に表示されません。
-            </p>
-          </div>
-
-          <div className="flex justify-end gap-3 pt-2">
-            <SecondaryButton type="button" onClick={handleCancelClick} disabled={submitting}>
-              キャンセル
-            </SecondaryButton>
-            <PrimaryButton type="submit" disabled={submitting}>
-              {submitting ? '保存しています…' : '保存する'}
-            </PrimaryButton>
-          </div>
-        </form>
-      </div>
-    </dialog>
+        <div className="flex justify-end gap-3 pt-2">
+          <SecondaryButton type="button" onClick={handleCancelClick} disabled={submitting}>
+            キャンセル
+          </SecondaryButton>
+          <PrimaryButton type="submit" disabled={submitting}>
+            {submitting ? '保存しています…' : '保存する'}
+          </PrimaryButton>
+        </div>
+      </form>
+    </Dialog>
   )
 }
 

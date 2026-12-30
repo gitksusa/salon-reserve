@@ -71,6 +71,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   if (!data) return null
 
+  const reservationsPath = `/admin/${params.slug}/reservations`
   const menusPath = `/admin/${params.slug}/menus`
 
   return (
@@ -98,8 +99,15 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       <nav className="bg-white border-b border-gray-200">
         <div className="max-w-screen-xl mx-auto px-4 sm:px-6 flex">
           <Link
+            href={reservationsPath}
+            aria-current={pathname.startsWith(reservationsPath) ? 'page' : undefined}
+            className="min-h-[44px] flex items-center px-4 text-sm border-b-2 transition-colors aria-[current=page]:border-blue-600 aria-[current=page]:text-blue-600 border-transparent text-gray-600 hover:text-gray-900"
+          >
+            予約
+          </Link>
+          <Link
             href={menusPath}
-            aria-current={pathname === menusPath ? 'page' : undefined}
+            aria-current={pathname.startsWith(menusPath) ? 'page' : undefined}
             className="min-h-[44px] flex items-center px-4 text-sm border-b-2 transition-colors aria-[current=page]:border-blue-600 aria-[current=page]:text-blue-600 border-transparent text-gray-600 hover:text-gray-900"
           >
             メニュー

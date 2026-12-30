@@ -15,18 +15,50 @@ export type MenuBody = {
   isActive: boolean
 }
 
+export type AdminReservationItem = {
+  name: string
+  price: number
+  durationMinutes: number
+}
+
+export type AdminReservation = {
+  id: string
+  kind: 'booking' | 'block'
+  source: 'web' | 'owner'
+  status: 'confirmed' | 'completed' | 'cancelled'
+  version: number
+  date: string
+  startTime: string
+  endTime: string
+  staffName: string
+  isNominated: boolean
+  nameKana: string | null
+  phone: string | null
+  email: string | null
+  contactMethod: 'email' | 'phone' | null
+  visitType: 'first' | 'repeat' | null
+  requestNote: string | null
+  menus: AdminReservationItem[]
+  totalPrice: number
+  createdAt: string
+  customerId: string | null
+  treatmentRecordId: string | null
+}
+
 type ApiOk<T> = { ok: true; data: T }
 type ApiErr = { ok: false; status: number; error: string; fields: string[] }
 type ApiResult<T> = ApiOk<T> | ApiErr
 
 async function apiFetch<T>(
   path: string,
-  options?: RequestInit,
+  options: RequestInit = {},
 ): Promise<ApiResult<T>> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 30_000)
+  // The caller can cancel too, for example when another week is opened
+  options.signal?.addEventListener('abort', () => controller.abort(), { once: true })
   try {
-    const res = await fetch(path, { ...options, signal: controller.signal })
+    const res = await fetch(path, { ...options, signal: controller.signal, cache: 'no-store' })
     if (res.status === 401) {
       window.location.replace('/login')
       return { ok: false, status: 401, error: '', fields: [] }
@@ -86,6 +118,52 @@ export async function updateMenu(
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+    },
+  )
+}
+
+export type AdminReservationList = {
+  today: string
+  from?: string // only for the list by date
+  reservations: AdminReservation[]
+}
+
+// from: the first of the 7 days, or null for today
+export async function listReservationsByDate(
+  slug: string,
+  from: string | null,
+  signal: AbortSignal,
+): Promise<ApiResult<AdminReservationList>> {
+  const query = from === null ? '' : `?from=${encodeURIComponent(from)}`
+  return apiFetch<AdminReservationList>(
+    `/api/admin/tenants/${encodeURIComponent(slug)}/reservations${query}`,
+    { signal },
+  )
+}
+
+export async function listRecentReservations(
+  slug: string,
+  signal: AbortSignal,
+): Promise<ApiResult<AdminReservationList>> {
+  return apiFetch<AdminReservationList>(
+    `/api/admin/tenants/${encodeURIComponent(slug)}/reservations/recent`,
+    { signal },
+  )
+}
+
+// "complete" marks the visit as done, "reopen" undoes it
+export async function changeReservationStatus(
+  slug: string,
+  reservationId: string,
+  action: 'complete' | 'reopen',
+  version: number,
+): Promise<ApiResult<{ reservation: AdminReservation }>> {
+  return apiFetch<{ reservation: AdminReservation }>(
+    `/api/admin/tenants/${encodeURIComponent(slug)}/reservations/${encodeURIComponent(reservationId)}/${action}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version }),
     },
   )
 }
