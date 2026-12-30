@@ -1,13 +1,10 @@
 package handler
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log"
-	"mime"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -184,15 +181,13 @@ func (h *PublicHandler) GetAvailability(c *gin.Context) {
 
 // ---------- CreateReservation ----------
 
-const maxBodyBytes = 16 * 1024
-
-var allowedReservationFields = map[string]bool{
-	"menuIds": true, "date": true, "time": true,
-	"totalMinutes": true, "totalPrice": true,
-	"lastNameKana": true, "firstNameKana": true,
-	"phone": true, "email": true,
-	"contactMethod": true, "visitType": true,
-	"requestNote": true, "idempotencyKey": true,
+var reservationFields = []string{
+	"menuIds", "date", "time",
+	"totalMinutes", "totalPrice",
+	"lastNameKana", "firstNameKana",
+	"phone", "email",
+	"contactMethod", "visitType",
+	"requestNote", "idempotencyKey",
 }
 
 func (h *PublicHandler) CreateReservation(c *gin.Context) {
@@ -295,44 +290,9 @@ type validatedReservation struct {
 // Returns (nil, fieldErrors, nil) on field validation failure.
 // Returns (nil, nil, err) on structural error (bad JSON, unknown field, etc.).
 func validateReservationRequest(r *http.Request) (*validatedReservation, []string, error) {
-	// Content-Type check
-	ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || ct != "application/json" {
-		return nil, nil, errors.New("bad content-type")
-	}
-
-	// Size limit: read up to 16KB+1 to detect oversize
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	raw, err := readJSONBody(r, reservationFields)
 	if err != nil {
 		return nil, nil, err
-	}
-	if len(body) > maxBodyBytes {
-		return nil, nil, errors.New("body too large")
-	}
-	// The JSON decoder would silently replace broken characters
-	if !utf8.Valid(body) {
-		return nil, nil, errors.New("not UTF-8")
-	}
-
-	// Decode into raw map to detect unknown fields and trailing content
-	dec := json.NewDecoder(bytes.NewReader(body))
-	var raw map[string]json.RawMessage
-	if err := dec.Decode(&raw); err != nil {
-		return nil, nil, err
-	}
-	// Check for trailing content
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, nil, errors.New("trailing content")
-	}
-	// Check for unknown fields
-	for k := range raw {
-		if !allowedReservationFields[k] {
-			return nil, nil, errors.New("unknown field")
-		}
-		// null means the same as leaving the field out
-		if string(raw[k]) == "null" {
-			delete(raw, k)
-		}
 	}
 
 	var fields []string

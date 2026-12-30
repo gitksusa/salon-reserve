@@ -124,6 +124,25 @@ type CreateReservationInput struct {
 	IdempotencyKey string
 }
 
+// AdminMenu is returned by the admin menu API.
+type AdminMenu struct {
+	ID              string  `json:"id"`
+	Name            string  `json:"name"`
+	Description     *string `json:"description"`
+	Price           int     `json:"price"`
+	DurationMinutes int     `json:"durationMinutes"`
+	IsActive        bool    `json:"isActive"`
+}
+
+// MenuInput holds validated inputs for menu create and update.
+type MenuInput struct {
+	Name            string
+	Description     *string
+	Price           int
+	DurationMinutes int
+	IsActive        bool
+}
+
 // ReservationItem is a single menu item in the reservation response.
 type ReservationItem struct {
 	Name            string `json:"name"`
