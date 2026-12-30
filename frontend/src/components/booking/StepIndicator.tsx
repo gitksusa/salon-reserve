@@ -1,4 +1,4 @@
-type Step = 'menu' | 'time'
+export type Step = 'menu' | 'time' | 'info' | 'confirm' | 'done'
 
 const STEPS = [
   { key: 'menu', label: 'メニュー' },
@@ -7,8 +7,15 @@ const STEPS = [
   { key: 'done', label: '完了' },
 ]
 
+function stepToIndex(step: Step): number {
+  if (step === 'menu') return 0
+  if (step === 'time') return 1
+  if (step === 'info' || step === 'confirm') return 2
+  return 3 // done
+}
+
 export default function StepIndicator({ currentStep }: { currentStep: Step }) {
-  const currentIndex = currentStep === 'menu' ? 0 : 1
+  const currentIndex = stepToIndex(currentStep)
 
   return (
     <nav aria-label="予約の手順" style={{ marginBottom: '1.5rem' }}>

@@ -10,8 +10,10 @@ import {
 import { addDays, formatJaDate, formatTimeRange } from '@/lib/booking/dates'
 import { formatPrice, formatDuration } from '@/lib/salon/format'
 import type { MenuInfo } from './MenuStep'
+import PhoneNotice, { PHONE_ONLY_TEXT } from './PhoneNotice'
+import { primaryBtnStyle } from './parts'
 
-type SelectedSlot = { date: string; time: string; weekday: number }
+export type SelectedSlot = { date: string; time: string; weekday: number }
 
 type FetchState = 'initial-loading' | 'loading' | 'success' | 'error' | 'error-400' | 'error-404'
 
@@ -21,6 +23,7 @@ type Props = {
   phone: string | undefined
   demoMode: boolean
   onChangeMenu: () => void
+  onNext: (slot: SelectedSlot, totalMinutes: number, totalPrice: number) => void
 }
 
 const STATUS_LABEL: Record<SlotStatus, string> = {
@@ -39,7 +42,7 @@ const STATUS_SYMBOL: Record<SlotStatus, string> = {
   closed: '−',
 }
 
-export default function TimeStep({ slug, selectedMenus, phone, demoMode, onChangeMenu }: Props) {
+export default function TimeStep({ slug, selectedMenus, phone, demoMode, onChangeMenu, onNext }: Props) {
   const menuIds = selectedMenus.map((m) => m.id)
 
   const [fetchState, setFetchState] = useState<FetchState>('initial-loading')
@@ -471,20 +474,8 @@ export default function TimeStep({ slug, selectedMenus, phone, demoMode, onChang
           <div style={{ maxWidth: '48rem', margin: '0 auto' }}>
             {phoneMode && (
               <div style={{ fontSize: '0.875rem', color: 'var(--mood-fg)' }}>
-                この時間は、WEB予約の受付を締め切りました。お電話でご確認ください。
-                {phone ? (
-                  <>
-                    {' '}
-                    <a
-                      href={`tel:${phone}`}
-                      style={{ color: 'var(--mood-heading)', textDecoration: 'underline' }}
-                    >
-                      {phone}
-                    </a>
-                  </>
-                ) : demoMode ? (
-                  <> （デモのため番号は表示していません）</>
-                ) : null}
+                {PHONE_ONLY_TEXT}
+                <PhoneNotice phone={phone} demoMode={demoMode} />
               </div>
             )}
 
@@ -503,14 +494,18 @@ export default function TimeStep({ slug, selectedMenus, phone, demoMode, onChang
                   style={{
                     fontSize: '0.875rem',
                     color: 'var(--mood-fg)',
-                    marginBottom: '0.25rem',
+                    marginBottom: '0.5rem',
                   }}
                 >
                   {menuNames}　{formatPrice(data.totalPrice)}
                 </div>
-                <div style={{ fontSize: '0.8125rem', color: 'var(--mood-fg-muted)' }}>
-                  お客様情報の入力は準備中です。
-                </div>
+                <button
+                  type="button"
+                  onClick={() => onNext(selectedSlot, data.totalMinutes, data.totalPrice)}
+                  style={primaryBtnStyle}
+                >
+                  お客様情報を入力する
+                </button>
               </div>
             )}
           </div>

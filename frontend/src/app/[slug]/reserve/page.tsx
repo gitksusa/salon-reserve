@@ -4,6 +4,7 @@ import { DemoBanner } from '@/lib/demo'
 import { resolveMood } from '@/lib/salon/mood'
 import { pickMenuIds } from '@/lib/booking/menus'
 import BookingPage from '@/components/booking/BookingPage'
+import type { Step } from '@/components/booking/StepIndicator'
 
 export const dynamic = 'force-dynamic'
 
@@ -40,8 +41,9 @@ export default async function ReservePage({ params, searchParams }: Props) {
   const validMenuIds = pickMenuIds(menuArr, api.menus)
 
   const rawStep = Array.isArray(sp.step) ? sp.step[0] : sp.step
-  const initialStep: 'menu' | 'time' =
-    rawStep === 'time' && validMenuIds.length > 0 ? 'time' : 'menu'
+  // The chosen time and the customer info are not in the URL, so info and confirm start from time
+  const initialStep: Step =
+    validMenuIds.length > 0 && ['time', 'info', 'confirm'].includes(rawStep ?? '') ? 'time' : 'menu'
 
   return (
     <>
