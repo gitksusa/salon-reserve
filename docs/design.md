@@ -107,10 +107,10 @@
 次の場合は予約に印を付ける。電話番号が同じでカナが違う顧客がいるとき。「再訪」と答えたが履歴がないとき。
 
 ### 4.2 来店から施術記録まで
-1. 予約で「来店完了」を押す。
-2. 施術記録を1件だけ自動で作る。顧客、担当者、来店日、金額、内訳を写す。
-3. 当日の追加や値引きは、施術記録側で直す。予約は受け付けた時点の内容のまま残す。
-4. 施術内容、メモ、写真（最大4枚）を加える。
+1. 予約で「来店完了」を押す。来店の時刻より前でも押せる。どちらの場合も確認を出し、前なら「まだ来店の時刻になっていません。」と添える。
+2. 施術記録を1件だけ自動で作り、先に保存する。顧客、担当者、来店日、金額、内訳を写す。途中で画面を閉じても、予約どおりの記録が残る。
+3. そのお客様の画面へ移り、今できた施術記録を編集できる状態で開く。
+4. 予約と違う所だけ直し、施術内容、メモ、写真（最大4枚）を加えて保存する。予約は受け付けた時点の内容のまま残す。
 
 - 予約の状態変更、施術記録、内訳は、1つのトランザクションで保存する。2回押しても記録は1件だけ。
 - **押し間違えたら完了を取り消せる。** 記録・内訳・写真をまとめて削除扱いにし、予約を「確定」に戻す。記録に書いた内容も消えるため、先に確認を出す。
@@ -264,9 +264,14 @@
 | `/api/auth/logout` | ログアウト | Cookie |
 | `/api/auth/me` | ログイン中ユーザー情報 | Cookie |
 | `/api/admin/tenants/{slug}` | テナントダッシュボード | Cookie + 所属確認 |
-| `/admin/{slug}` | 管理画面（今は`/admin/{slug}/menus`へ移る） | Cookie + 所属確認 |
+| `/admin/{slug}` | 管理画面（`/admin/{slug}/reservations`へ移る） | Cookie + 所属確認 |
+| `/admin/{slug}/reservations` | 予約一覧・来店完了 | Cookie + 所属確認 |
 | `/admin/{slug}/menus` | メニュー管理 | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/menus` | メニューの一覧・追加（GET、POST）。`/{menuId}`で変更（PUT） | Cookie + 所属確認 |
+| `/api/admin/tenants/{slug}/reservations` | 日付ごと予約一覧（GET、`?from=YYYY-MM-DD`） | Cookie + 所属確認 |
+| `/api/admin/tenants/{slug}/reservations/recent` | 新着予約一覧（GET、WEB予約20件） | Cookie + 所属確認 |
+| `/api/admin/tenants/{slug}/reservations/{reservationId}/complete` | 来店完了にする（POST） | Cookie + 所属確認 |
+| `/api/admin/tenants/{slug}/reservations/{reservationId}/reopen` | 来店完了を取り消す（POST） | Cookie + 所属確認 |
 | `/healthz` | ヘルスチェック（APIサーバー） | なし |
 
 ## 10. デモ環境

@@ -47,6 +47,13 @@ APIを直接公開しないのは、個人情報を扱うAPIの入口を画面�
 | `seed-owner1-password` | Secret Manager | `salon-api`（seedの実行時に使う） |
 | `LINE_URL` | GitHubのSecrets | GitHub Actions。公開時に`salon-web`の環境変数へ渡す |
 
+### 環境変数
+
+| 変数 | サービス | 説明 |
+|---|---|---|
+| `DEMO_MODE` | `salon-api` | `true`なら、管理画面のAPIが返す電話番号とメールアドレスの一部を隠す。`true`と`false`以外では起動しない（設定し忘れて、そのまま表示されるのを防ぐため） |
+| `DEMO_MODE` | `salon-web` | `true`なら、デモの案内を出し、検索結果に出さない |
+
 ## 4. DB接続数
 
 Session poolerの上限は15本。
