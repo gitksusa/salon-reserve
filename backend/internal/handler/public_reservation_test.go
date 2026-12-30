@@ -235,7 +235,7 @@ func TestCreateReservation_InputValidation(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			// every case uses the same slot, so start from an empty table
-			_, err := db.Exec(`TRUNCATE reservation_items, reservations`)
+			_, err := db.Exec(`TRUNCATE reservations CASCADE`)
 			require.NoError(t, err)
 			w := post(tc.body)
 			if tc.wantFields == nil {

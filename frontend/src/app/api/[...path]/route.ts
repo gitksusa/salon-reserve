@@ -93,6 +93,7 @@ function forwardResponseHeaders(upstream: Response, res: NextResponse): void {
       res.headers.set('location', value)
     }
   })
+  res.headers.set('cache-control', 'no-store')
 }
 
 export const GET     = proxy

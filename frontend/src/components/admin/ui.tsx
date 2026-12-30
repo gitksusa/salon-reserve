@@ -1,6 +1,6 @@
 'use client'
 
-import { ReactNode } from 'react'
+import { ReactNode, Ref, useEffect, useImperativeHandle, useRef } from 'react'
 
 export const inputStyle =
   'w-full border border-gray-300 rounded px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-blue-400'
@@ -80,5 +80,45 @@ export function ApiErrorMessage({ message }: ApiErrorMessageProps) {
     <p role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded px-3 py-2">
       {message}
     </p>
+  )
+}
+
+export type DialogHandle = {
+  // Closing gives the focus back to the button that opened the dialog
+  close: () => void
+}
+
+type DialogProps = {
+  ref: Ref<DialogHandle>
+  label: string
+  submitting: boolean
+  onClose: () => void
+  children: ReactNode
+}
+
+// Dialog opens when it is rendered. It cannot be closed while submitting.
+export function Dialog({ ref, label, submitting, onClose, children }: DialogProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+
+  useImperativeHandle(ref, () => ({ close: () => dialogRef.current?.close() }), [])
+
+  useEffect(() => {
+    dialogRef.current?.showModal()
+  }, [])
+
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-label={label}
+      className="m-auto w-full max-w-lg rounded-lg shadow-xl p-0 backdrop:bg-black/40"
+      onCancel={(e) => {
+        if (submitting) e.preventDefault()
+      }}
+      onClose={onClose}
+      // Some browsers close on the second Escape even when "cancel" is prevented
+      {...{ closedby: submitting ? 'none' : 'closerequest' }}
+    >
+      <div className="px-6 py-5">{children}</div>
+    </dialog>
   )
 }

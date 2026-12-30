@@ -150,6 +150,38 @@ type ReservationItem struct {
 	DurationMinutes int    `json:"durationMinutes"`
 }
 
+// AdminReservationItem is a menu item returned in the admin reservation API.
+type AdminReservationItem struct {
+	Name            string `json:"name"`
+	Price           int    `json:"price"`
+	DurationMinutes int    `json:"durationMinutes"`
+}
+
+// AdminReservation is a reservation returned in the admin reservation API.
+type AdminReservation struct {
+	ID                string                 `json:"id"`
+	Kind              string                 `json:"kind"`
+	Source            string                 `json:"source"`
+	Status            string                 `json:"status"`
+	Version           int                    `json:"version"`
+	Date              string                 `json:"date"`
+	StartTime         string                 `json:"startTime"`
+	EndTime           string                 `json:"endTime"`
+	StaffName         string                 `json:"staffName"`
+	IsNominated       bool                   `json:"isNominated"`
+	NameKana          *string                `json:"nameKana"`
+	Phone             *string                `json:"phone"`
+	Email             *string                `json:"email"`
+	ContactMethod     *string                `json:"contactMethod"`
+	VisitType         *string                `json:"visitType"`
+	RequestNote       *string                `json:"requestNote"`
+	Menus             []AdminReservationItem `json:"menus"`
+	TotalPrice        int                    `json:"totalPrice"`
+	CreatedAt         string                 `json:"createdAt"`
+	CustomerID        *string                `json:"customerId"`
+	TreatmentRecordID *string                `json:"treatmentRecordId"`
+}
+
 // ReservationInfo is the reservation data returned in the API response.
 type ReservationInfo struct {
 	Date         string            `json:"date"`

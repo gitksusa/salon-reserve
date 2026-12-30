@@ -126,7 +126,7 @@ jobs:
             --image="${REGISTRY}/api:${GITHUB_SHA}" \
             --service-account="salon-api@${PROJECT_ID}.iam.gserviceaccount.com" \
             --max-instances=2 \
-            --set-env-vars="APP_ENV=production,GIN_MODE=release" \
+            --set-env-vars="APP_ENV=production,GIN_MODE=release,DEMO_MODE=true" \
             --set-secrets="DB_DSN=db-dsn:latest,JWT_SECRET=jwt-secret:latest" \
             --quiet
 

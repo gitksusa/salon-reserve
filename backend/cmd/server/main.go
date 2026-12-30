@@ -20,12 +20,19 @@ func main() {
 		log.Fatal("JWT_SECRET must be at least 32 characters")
 	}
 
+	// No default: forgetting it must not show customers' contact details in the demo
+	demoMode := os.Getenv("DEMO_MODE")
+	if demoMode != "true" && demoMode != "false" {
+		log.Fatal("DEMO_MODE must be \"true\" or \"false\"")
+	}
+
 	db := database.InitDB()
 
 	userRepo := repository.NewUserRepository(db)
 	tenantRepo := repository.NewTenantRepository(db)
 	publicRepo := repository.NewPublicRepository(db)
 	menuRepo := repository.NewMenuRepository(db)
+	adminResvRepo := repository.NewAdminReservationRepository(db)
 
 	cookieDomain := os.Getenv("COOKIE_DOMAIN")
 	cookieSecure := os.Getenv("APP_ENV") == "production"
@@ -34,6 +41,7 @@ func main() {
 	tenantHandler := handler.NewTenantHandler()
 	publicHandler := handler.NewPublicHandler(publicRepo, time.Now)
 	menuHandler := handler.NewMenuHandler(menuRepo)
+	adminResvHandler := handler.NewAdminReservationHandler(adminResvRepo, time.Now, demoMode == "true")
 
 	router := gin.New()
 	// Query strings are not logged: they can hold anything a visitor typed
@@ -72,12 +80,16 @@ func main() {
 				tenantHandler.Dashboard,
 			)
 
-			adminMenus := authorized.Group("/admin/tenants/:slug",
+			adminTenant := authorized.Group("/admin/tenants/:slug",
 				middleware.RequireTenant(tenantRepo),
 			)
-			adminMenus.GET("/menus", menuHandler.ListMenus)
-			adminMenus.POST("/menus", menuHandler.CreateMenu)
-			adminMenus.PUT("/menus/:menuId", menuHandler.UpdateMenu)
+			adminTenant.GET("/menus", menuHandler.ListMenus)
+			adminTenant.POST("/menus", menuHandler.CreateMenu)
+			adminTenant.PUT("/menus/:menuId", menuHandler.UpdateMenu)
+			adminTenant.GET("/reservations", adminResvHandler.ListReservationsByDate)
+			adminTenant.GET("/reservations/recent", adminResvHandler.ListRecentReservations)
+			adminTenant.POST("/reservations/:reservationId/complete", adminResvHandler.CompleteReservation)
+			adminTenant.POST("/reservations/:reservationId/reopen", adminResvHandler.ReopenReservation)
 		}
 	}
 

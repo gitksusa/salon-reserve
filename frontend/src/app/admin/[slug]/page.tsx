@@ -6,5 +6,5 @@ type Props = {
 
 export default async function AdminPage({ params }: Props) {
   const { slug } = await params
-  redirect(`/admin/${slug}/menus`)
+  redirect(`/admin/${slug}/reservations`)
 }
