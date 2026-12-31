@@ -33,6 +33,8 @@ func main() {
 	publicRepo := repository.NewPublicRepository(db)
 	menuRepo := repository.NewMenuRepository(db)
 	adminResvRepo := repository.NewAdminReservationRepository(db)
+	customerRepo := repository.NewCustomerRepository(db)
+	treatmentRecordRepo := repository.NewTreatmentRecordRepository(db)
 
 	cookieDomain := os.Getenv("COOKIE_DOMAIN")
 	cookieSecure := os.Getenv("APP_ENV") == "production"
@@ -42,6 +44,8 @@ func main() {
 	publicHandler := handler.NewPublicHandler(publicRepo, time.Now)
 	menuHandler := handler.NewMenuHandler(menuRepo)
 	adminResvHandler := handler.NewAdminReservationHandler(adminResvRepo, time.Now, demoMode == "true")
+	customerHandler := handler.NewCustomerHandler(customerRepo, time.Now, demoMode == "true")
+	treatmentRecordHandler := handler.NewTreatmentRecordHandler(treatmentRecordRepo, demoMode == "true")
 
 	router := gin.New()
 	// Query strings are not logged: they can hold anything a visitor typed
@@ -90,6 +94,9 @@ func main() {
 			adminTenant.GET("/reservations/recent", adminResvHandler.ListRecentReservations)
 			adminTenant.POST("/reservations/:reservationId/complete", adminResvHandler.CompleteReservation)
 			adminTenant.POST("/reservations/:reservationId/reopen", adminResvHandler.ReopenReservation)
+			adminTenant.POST("/customers/search", customerHandler.SearchCustomers)
+			adminTenant.GET("/customers/:customerId", customerHandler.GetCustomer)
+			adminTenant.PUT("/treatment-records/:recordId", treatmentRecordHandler.UpdateTreatmentRecord)
 		}
 	}
 

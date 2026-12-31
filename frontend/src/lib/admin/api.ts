@@ -151,6 +151,125 @@ export async function listRecentReservations(
   )
 }
 
+export type CustomerSummary = {
+  id: string
+  nameKana: string
+  name: string | null
+  phone: string | null
+  lastVisitedOn: string | null
+  visitCount: number
+}
+
+export type CustomerSamePhone = {
+  id: string
+  nameKana: string
+}
+
+export type CustomerInfo = {
+  id: string
+  nameKana: string
+  name: string | null
+  phone: string | null
+  email: string | null
+  counselingNote: string | null
+  note: string | null
+}
+
+export type TreatmentRecordItem = {
+  menuId: string | null
+  name: string
+  price: number
+  durationMinutes: number | null
+}
+
+export type TreatmentRecord = {
+  id: string
+  visitedOn: string
+  staffId: string
+  staffName: string
+  totalPrice: number | null
+  content: string | null
+  note: string | null
+  requestNote: string | null
+  reservationId: string | null
+  updatedAt: string
+  items: TreatmentRecordItem[]
+}
+
+export type AdminStaffRef = {
+  id: string
+  name: string
+}
+
+export type AdminMenuRef = {
+  id: string
+  name: string
+  price: number
+  durationMinutes: number
+}
+
+export type CustomerDetail = {
+  customer: CustomerInfo
+  samePhone: CustomerSamePhone[]
+  upcoming: AdminReservation[]
+  records: TreatmentRecord[]
+  staff: AdminStaffRef[]
+  menus: AdminMenuRef[]
+}
+
+export type CustomerList = { customers: CustomerSummary[]; hasNext: boolean }
+
+// POST, so that names and phone numbers do not appear in URLs and logs
+export async function searchCustomers(
+  slug: string,
+  query: string,
+  page: number,
+  signal: AbortSignal,
+): Promise<ApiResult<CustomerList>> {
+  return apiFetch<CustomerList>(
+    `/api/admin/tenants/${encodeURIComponent(slug)}/customers/search`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, page }),
+      signal,
+    },
+  )
+}
+
+export async function getCustomer(
+  slug: string,
+  customerId: string,
+): Promise<ApiResult<CustomerDetail>> {
+  return apiFetch<CustomerDetail>(
+    `/api/admin/tenants/${encodeURIComponent(slug)}/customers/${encodeURIComponent(customerId)}`,
+  )
+}
+
+export type TreatmentRecordBody = {
+  updatedAt: string // of the record that was opened, so that changes by others are not lost
+  staffId: string
+  totalPrice: number | null
+  content: string | null
+  note: string | null
+  items: TreatmentRecordItem[]
+}
+
+export async function updateTreatmentRecord(
+  slug: string,
+  recordId: string,
+  body: TreatmentRecordBody,
+): Promise<ApiResult<{ record: TreatmentRecord }>> {
+  return apiFetch<{ record: TreatmentRecord }>(
+    `/api/admin/tenants/${encodeURIComponent(slug)}/treatment-records/${encodeURIComponent(recordId)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  )
+}
+
 // "complete" marks the visit as done, "reopen" undoes it
 export async function changeReservationStatus(
   slug: string,

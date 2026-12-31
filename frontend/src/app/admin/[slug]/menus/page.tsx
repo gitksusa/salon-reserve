@@ -5,15 +5,9 @@ import { useParams } from 'next/navigation'
 import { AdminMenu, listMenus, createMenu, updateMenu, MenuBody } from '@/lib/admin/api'
 import { formatPrice, formatDuration } from '@/lib/salon/format'
 import { PrimaryButton, SecondaryButton, Field, ApiErrorMessage, inputStyle, Dialog, DialogHandle } from '@/components/admin/ui'
+import { normalizeNumeric, isIntegerBetween } from '@/lib/admin/input'
 
 // ---------- form helpers ----------
-
-function normalizeNumeric(s: string): string {
-  return s
-    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-    .replace(/,|，/g, '')
-    .trim()
-}
 
 type FormValues = {
   name: string
@@ -35,11 +29,6 @@ const FIELD_MESSAGES: Record<FieldName, string> = {
   description: '200文字以内で入力してください。',
   price: '0〜1,000,000の整数で入力してください。',
   durationMinutes: '5〜600の、5の倍数で入力してください。',
-}
-
-// Digits only: Number() alone would also accept "1e3" and "0x10"
-function isIntegerBetween(s: string, min: number, max: number): boolean {
-  return /^[0-9]+$/.test(s) && Number(s) >= min && Number(s) <= max
 }
 
 function validate(values: FormValues): FormErrors {

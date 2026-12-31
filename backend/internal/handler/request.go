@@ -17,16 +17,21 @@ const maxBodyBytes = 16 * 1024
 // null values are treated as absent (removed from the returned map).
 // Returns (map, nil) on success, or (nil, err) on a structural error.
 func readJSONBody(r *http.Request, allowed []string) (map[string]json.RawMessage, error) {
+	return readJSONBodyUpTo(r, allowed, maxBodyBytes)
+}
+
+// readJSONBodyUpTo is readJSONBody with another size limit.
+func readJSONBodyUpTo(r *http.Request, allowed []string, maxBytes int64) (map[string]json.RawMessage, error) {
 	ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || ct != "application/json" {
 		return nil, errors.New("bad content-type")
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(body) > maxBodyBytes {
+	if int64(len(body)) > maxBytes {
 		return nil, errors.New("body too large")
 	}
 	if !utf8.Valid(body) {
