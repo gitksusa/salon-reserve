@@ -28,7 +28,7 @@ create table tenant_site_settings (
 -- 3. 受付設定
 create table tenant_booking_settings (
   tenant_id                  uuid primary key references tenants (id),
-  is_staff_selection_enabled boolean not null default false,
+  is_staff_selection_enabled boolean not null default true,
   open_time                  time not null default '10:00',
   close_time                 time not null default '19:00',
   closed_weekdays            smallint[] not null default '{0}',  -- 0=日曜
