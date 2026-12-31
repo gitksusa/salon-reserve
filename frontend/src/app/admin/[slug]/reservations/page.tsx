@@ -128,6 +128,7 @@ function ReservationCard({ res, slug, showDate = false, message, problem, onActi
                 id={`action-${res.id}`}
                 type="button"
                 onClick={() => onAction(action)}
+                tone={action === 'complete' ? 'success' : 'danger'}
                 className="flex-1 px-3! sm:px-5!"
               >
                 {action === 'complete' ? '来店完了にする' : '来店完了を取り消す'}

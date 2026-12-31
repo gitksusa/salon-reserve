@@ -173,6 +173,7 @@ export type CustomerInfo = {
   email: string | null
   counselingNote: string | null
   note: string | null
+  updatedAt: string
 }
 
 export type TreatmentRecordItem = {
@@ -193,6 +194,8 @@ export type TreatmentRecord = {
   requestNote: string | null
   reservationId: string | null
   updatedAt: string
+  startTime: string | null
+  endTime: string | null
   items: TreatmentRecordItem[]
 }
 
@@ -243,6 +246,37 @@ export async function getCustomer(
 ): Promise<ApiResult<CustomerDetail>> {
   return apiFetch<CustomerDetail>(
     `/api/admin/tenants/${encodeURIComponent(slug)}/customers/${encodeURIComponent(customerId)}`,
+  )
+}
+
+export type CustomerBody = {
+  updatedAt: string
+  lastNameKana: string
+  firstNameKana: string
+  name?: string | null
+  phone?: string
+  email?: string
+  counselingNote?: string | null
+  note?: string | null
+}
+
+export type CustomerUpdateResult = {
+  customer: CustomerInfo
+  samePhone: CustomerSamePhone[]
+}
+
+export async function updateCustomer(
+  slug: string,
+  customerId: string,
+  body: CustomerBody,
+): Promise<ApiResult<CustomerUpdateResult>> {
+  return apiFetch<CustomerUpdateResult>(
+    `/api/admin/tenants/${encodeURIComponent(slug)}/customers/${encodeURIComponent(customerId)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
   )
 }
 

@@ -9,11 +9,13 @@ import {
   type AdminMenuRef,
   type AdminStaffRef,
   type CustomerDetail,
+  type CustomerInfo,
+  type CustomerSamePhone,
   type TreatmentRecord,
   type TreatmentRecordBody,
 } from '@/lib/admin/api'
-import { normalizeNumeric, isIntegerBetween } from '@/lib/admin/input'
-import { formatJaDate, weekdayFromDate } from '@/lib/booking/dates'
+import { normalizeNumeric, isIntegerBetween, sanitizeText, sanitizeName } from '@/lib/admin/input'
+import { formatJaDate, formatJaYearDate, weekdayFromDate } from '@/lib/booking/dates'
 import { formatPrice, formatDuration } from '@/lib/salon/format'
 import {
   ApiErrorMessage,
@@ -24,9 +26,15 @@ import {
   inputStyle,
   type DialogHandle,
 } from '@/components/admin/ui'
+import { useLeaveWarning } from '@/components/admin/useLeaveWarning'
+import { CustomerForm } from '@/components/admin/CustomerForm'
 
 function jaDate(date: string): string {
   return formatJaDate(date, weekdayFromDate(date))
+}
+
+function jaYearDate(date: string): string {
+  return formatJaYearDate(date, weekdayFromDate(date))
 }
 
 // ---------- form of one treatment record ----------
@@ -75,18 +83,15 @@ function initialForm(record: TreatmentRecord): FormState {
   }
 }
 
-// Pasted text can hold control characters that the API does not accept
-const cleanText = (s: string) => s.replace(/[^\P{Cc}\n\t]/gu, ' ').trim()
-const cleanName = (s: string) => s.replace(/\p{Cc}/gu, ' ').trim()
 const isPrice = (s: string) => isIntegerBetween(normalizeNumeric(s), 0, 1_000_000)
 
 function validate(form: FormState): FormErrors {
   const errors: FormErrors = {}
   if (normalizeNumeric(form.totalPrice) !== '' && !isPrice(form.totalPrice)) errors.totalPrice = PRICE_ERROR
-  if ([...cleanText(form.content)].length > 2000) errors.content = TEXT_ERROR
-  if ([...cleanText(form.note)].length > 2000) errors.note = TEXT_ERROR
+  if ([...sanitizeText(form.content)].length > 2000) errors.content = TEXT_ERROR
+  if ([...sanitizeText(form.note)].length > 2000) errors.note = TEXT_ERROR
   for (const item of form.items) {
-    const name = cleanName(item.name)
+    const name = sanitizeName(item.name)
     if (name === '') errors[`name-${item.key}`] = REQUIRED
     else if ([...name].length > 50) errors[`name-${item.key}`] = '50文字以内で入力してください。'
 
@@ -102,18 +107,18 @@ function toBody(form: FormState, updatedAt: string): TreatmentRecordBody {
     updatedAt,
     staffId: form.staffId,
     totalPrice: total === '' ? null : Number(total),
-    content: cleanText(form.content) || null,
-    note: cleanText(form.note) || null,
+    content: sanitizeText(form.content) || null,
+    note: sanitizeText(form.note) || null,
     items: form.items.map((item) => ({
       menuId: item.menuId,
-      name: cleanName(item.name),
+      name: sanitizeName(item.name),
       price: Number(normalizeNumeric(item.price)),
       durationMinutes: item.durationMinutes,
     })),
   }
 }
 
-function apiErrorToMessage(status: number): string {
+function recordApiErrorToMessage(status: number): string {
   switch (status) {
     case 404:
       return '施術記録が見つかりませんでした。来店完了が取り消された可能性があります。画面を読み込み直してください。'
@@ -162,27 +167,11 @@ function RecordForm({ slug, record, staff, menus, onSaved, onCancel }: RecordFor
     ? staff
     : [{ id: record.staffId, name: record.staffName }, ...staff]
 
+  useLeaveWarning(dirty)
+
   useEffect(() => {
     headingRef.current?.focus()
   }, [])
-
-  useEffect(() => {
-    if (!dirty) return
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault()
-    // Links inside the admin pages and the logout button do not cause "beforeunload"
-    const ask = (e: MouseEvent) => {
-      if (!(e.target as Element).closest('a[href], header button')) return
-      if (window.confirm('直した内容は保存されていません。ほかの画面へ移りますか？')) return
-      e.preventDefault()
-      e.stopPropagation()
-    }
-    window.addEventListener('beforeunload', warn)
-    document.addEventListener('click', ask, true)
-    return () => {
-      window.removeEventListener('beforeunload', warn)
-      document.removeEventListener('click', ask, true)
-    }
-  }, [dirty])
 
   // These run after the fields are enabled again
   useEffect(() => {
@@ -240,7 +229,7 @@ function RecordForm({ slug, record, staff, menus, onSaved, onCancel }: RecordFor
     } else if (result.status === 400 && result.fields.length > 0) {
       setErrors(Object.fromEntries(result.fields.map((f) => [f, SERVER_ERRORS[f]])))
     } else {
-      setApiError(apiErrorToMessage(result.status))
+      setApiError(recordApiErrorToMessage(result.status))
       setFocusId(id('save'))
     }
   }
@@ -466,41 +455,68 @@ type RecordCardProps = {
   onEdit: () => void
 }
 
+// The heading and every row use the same columns, so that they line up
+const COLUMNS = 'md:grid md:grid-cols-[9.5rem_minmax(0,1fr)_6rem_8.25rem_6.5rem_5.5rem] md:gap-x-3'
+
+// On narrow screens the label is on the left of the value. On wide screens it is
+// only for screen readers, because the heading shows it.
+function Cell({ label, className = '', children }: { label: string; className?: string; children: ReactNode }) {
+  return (
+    <div className={`flex gap-3 md:block md:py-3 ${className}`}>
+      <span className="w-16 shrink-0 text-gray-500 md:sr-only">{label}</span>
+      <span className="min-w-0">{children}</span>
+    </div>
+  )
+}
+
 function RecordCard({ record, isSaved, editDisabled, onEdit }: RecordCardProps) {
   return (
-    <div className="flex items-start justify-between gap-4 border border-gray-200 rounded-lg px-4 py-3 bg-white text-sm text-gray-700">
-      <div className="min-w-0 break-words space-y-1">
-        <h4 className="font-medium text-gray-800">{jaDate(record.visitedOn)}</h4>
-        <p>担当：{record.staffName}</p>
-        <ul>
-          {record.items.map((item, i) => (
-            <li key={i}>
-              {item.name}　{item.durationMinutes !== null && `${formatDuration(item.durationMinutes)}　`}
-              {formatPrice(item.price)}
-            </li>
-          ))}
-        </ul>
-        <p>合計：{record.totalPrice === null ? '未入力' : formatPrice(record.totalPrice)}</p>
-        {record.content && <p className="whitespace-pre-wrap">施術内容：{record.content}</p>}
-        {record.note && <p className="whitespace-pre-wrap">メモ：{record.note}</p>}
-        {record.requestNote && <p className="whitespace-pre-wrap">予約時のご要望：{record.requestNote}</p>}
+    <div className="border border-gray-200 rounded-lg px-4 py-3 bg-white text-sm text-gray-700 break-words md:py-1">
+      <div className={COLUMNS}>
+        <h4 className="font-medium text-gray-800 md:py-3">{jaYearDate(record.visitedOn)}</h4>
+        <Cell label="メニュー">{record.items.map((item) => item.name).join('、') || 'なし'}</Cell>
+        <Cell label="時間">{record.startTime ? `${record.startTime}〜${record.endTime}` : '―'}</Cell>
+        <Cell label="合計" className="md:text-right">
+          {record.totalPrice === null ? '未入力' : formatPrice(record.totalPrice)}
+        </Cell>
+        <Cell label="担当">{record.staffName}</Cell>
+        <div className="md:text-right">
+          <button
+            id={`edit-${record.id}`}
+            type="button"
+            onClick={onEdit}
+            disabled={editDisabled}
+            className="min-h-[44px] text-blue-600 hover:text-blue-800 underline disabled:opacity-40"
+          >
+            編集する
+          </button>
+          {isSaved && (
+            <p aria-hidden className="text-xs text-green-700">
+              保存しました。
+            </p>
+          )}
+        </div>
       </div>
-      <div className="shrink-0 text-right">
-        <button
-          id={`edit-${record.id}`}
-          type="button"
-          onClick={onEdit}
-          disabled={editDisabled}
-          className="min-h-[44px] text-blue-600 hover:text-blue-800 underline disabled:opacity-40"
-        >
-          編集する
-        </button>
-        {isSaved && (
-          <p aria-hidden className="text-xs text-green-700">
-            保存しました。
-          </p>
-        )}
-      </div>
+
+      {/* Read before every treatment, so these are never folded */}
+      {record.content && <p className="whitespace-pre-wrap">施術内容：{record.content}</p>}
+      {record.note && <p className="whitespace-pre-wrap">メモ：{record.note}</p>}
+
+      <details>
+        <summary className="min-h-[44px] w-fit content-center cursor-pointer text-blue-600">詳しく見る</summary>
+        <div className="space-y-1 pb-2">
+          {record.items.length === 0 && <p>内訳：なし</p>}
+          <ul>
+            {record.items.map((item, i) => (
+              <li key={i}>
+                {item.name}　{item.durationMinutes !== null && `${formatDuration(item.durationMinutes)}　`}
+                {formatPrice(item.price)}
+              </li>
+            ))}
+          </ul>
+          <p className="whitespace-pre-wrap">予約時のご要望：{record.requestNote || 'なし'}</p>
+        </div>
+      </details>
     </div>
   )
 }
@@ -514,10 +530,12 @@ function Customer() {
 
   const [detail, setDetail] = useState<CustomerDetail | null>(null)
   const [errorStatus, setErrorStatus] = useState<number | null>(null)
+  // null = no editing, 'customer' = customer form, record id = record form
   const [editingId, setEditingId] = useState<string | null>(null)
   const [completed, setCompleted] = useState(false)
   const [savedId, setSavedId] = useState<string | null>(null)
-  // the record whose button gets the focus next
+  const [customerSaved, setCustomerSaved] = useState(false)
+  // whose button gets the focus next: 'customer' or a record id
   const [focusId, setFocusId] = useState<string | null>(null)
 
   const load = useCallback(async () => {
@@ -545,16 +563,27 @@ function Customer() {
     setFocusId(null)
   }, [focusId])
 
-  function closeForm(recordId: string, isSaved: boolean) {
+  function closeRecordForm(recordId: string, isSaved: boolean) {
     setEditingId(null)
     setCompleted(false)
     setSavedId(isSaved ? recordId : null)
     setFocusId(recordId)
   }
 
-  function handleSaved(updated: TreatmentRecord) {
+  function handleRecordSaved(updated: TreatmentRecord) {
     setDetail((prev) => prev && { ...prev, records: prev.records.map((r) => (r.id === updated.id ? updated : r)) })
-    closeForm(updated.id, true)
+    closeRecordForm(updated.id, true)
+  }
+
+  function closeCustomerForm(isSaved: boolean) {
+    setEditingId(null)
+    setCustomerSaved(isSaved)
+    setFocusId('customer')
+  }
+
+  function handleCustomerSaved(customer: CustomerInfo, samePhone: CustomerSamePhone[]) {
+    setDetail((prev) => prev && { ...prev, customer, samePhone })
+    closeCustomerForm(true)
   }
 
   const backLink = (
@@ -584,6 +613,7 @@ function Customer() {
   if (!detail) return <p className="text-sm text-gray-500">読み込み中...</p>
 
   const { customer, samePhone, upcoming, records, staff, menus } = detail
+  const anyEditing = editingId !== null
 
   return (
     <div className="space-y-6 break-words">
@@ -609,15 +639,52 @@ function Customer() {
         </p>
       )}
 
-      <section className="border border-gray-200 rounded-lg px-4 py-4 bg-white text-sm text-gray-700">
-        <h3 className="font-semibold text-gray-800 mb-2">基本情報</h3>
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
-          <Info label="お名前（漢字）">{customer.name}</Info>
-          <Info label="電話番号">{customer.phone}</Info>
-          <Info label="メールアドレス">{customer.email}</Info>
-          <Info label="問診">{customer.counselingNote}</Info>
-          <Info label="メモ">{customer.note}</Info>
-        </dl>
+      <section>
+        {/* Always present, so that screen readers notice the new text */}
+        <div role="status" className="sr-only">
+          {customerSaved && '基本情報を保存しました。'}
+        </div>
+        {editingId === 'customer' ? (
+          <CustomerForm
+            slug={slug}
+            customer={customer}
+            onSaved={handleCustomerSaved}
+            onCancel={() => closeCustomerForm(false)}
+          />
+        ) : (
+          <div className="border border-gray-200 rounded-lg px-4 py-4 bg-white text-sm text-gray-700">
+            <div className="flex items-center justify-between gap-4 mb-2">
+              <h3 className="font-semibold text-gray-800">基本情報</h3>
+              <div className="shrink-0 text-right">
+                <button
+                  id="edit-customer"
+                  type="button"
+                  onClick={() => {
+                    setCustomerSaved(false)
+                    setSavedId(null)
+                    setEditingId('customer')
+                  }}
+                  disabled={anyEditing}
+                  className="min-h-[44px] text-blue-600 hover:text-blue-800 underline disabled:opacity-40"
+                >
+                  編集する
+                </button>
+                {customerSaved && (
+                  <p aria-hidden className="text-xs text-green-700">
+                    保存しました。
+                  </p>
+                )}
+              </div>
+            </div>
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+              <Info label="お名前（漢字）">{customer.name}</Info>
+              <Info label="電話番号">{customer.phone}</Info>
+              <Info label="メールアドレス">{customer.email}</Info>
+              <Info label="問診">{customer.counselingNote}</Info>
+              <Info label="メモ">{customer.note}</Info>
+            </dl>
+          </div>
+        )}
       </section>
 
       <section>
@@ -660,32 +727,42 @@ function Customer() {
         {records.length === 0 ? (
           <p className="text-sm text-gray-500">施術の記録はまだありません。</p>
         ) : (
-          <ul className="space-y-3">
-            {records.map((record) => (
-              <li key={record.id}>
-                {editingId === record.id ? (
-                  <RecordForm
-                    slug={slug}
-                    record={record}
-                    staff={staff}
-                    menus={menus}
-                    onSaved={handleSaved}
-                    onCancel={() => closeForm(record.id, false)}
-                  />
-                ) : (
-                  <RecordCard
-                    record={record}
-                    isSaved={savedId === record.id}
-                    editDisabled={editingId !== null}
-                    onEdit={() => {
-                      setSavedId(null)
-                      setEditingId(record.id)
-                    }}
-                  />
-                )}
-              </li>
-            ))}
-          </ul>
+          <>
+            <div aria-hidden className={`hidden ${COLUMNS} px-4 pb-1 text-xs text-gray-500 border border-transparent`}>
+              <span>来店日</span>
+              <span>メニュー</span>
+              <span>時間</span>
+              <span className="text-right">合計</span>
+              <span>担当</span>
+            </div>
+            <ul className="space-y-3 md:space-y-2">
+              {records.map((record) => (
+                <li key={record.id}>
+                  {editingId === record.id ? (
+                    <RecordForm
+                      slug={slug}
+                      record={record}
+                      staff={staff}
+                      menus={menus}
+                      onSaved={handleRecordSaved}
+                      onCancel={() => closeRecordForm(record.id, false)}
+                    />
+                  ) : (
+                    <RecordCard
+                      record={record}
+                      isSaved={savedId === record.id}
+                      editDisabled={anyEditing}
+                      onEdit={() => {
+                        setSavedId(null)
+                        setCustomerSaved(false)
+                        setEditingId(record.id)
+                      }}
+                    />
+                  )}
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </section>
     </div>

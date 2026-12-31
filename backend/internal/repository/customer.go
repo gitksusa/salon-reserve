@@ -4,10 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
-
-	"github.com/lib/pq"
 
 	"github.com/gitksusa/salon-reserve/backend/internal/model"
 )
@@ -15,6 +14,7 @@ import (
 type CustomerRepository interface {
 	SearchCustomers(ctx context.Context, tenantID string, search model.CustomerSearch) ([]model.CustomerSummary, bool, error)
 	GetCustomer(ctx context.Context, tenantID, customerID string, now time.Time) (model.CustomerDetail, error)
+	UpdateCustomer(ctx context.Context, tenantID, customerID string, input model.CustomerInput) (model.CustomerInfo, []model.CustomerSamePhone, error)
 }
 
 type postgresCustomerRepository struct {
@@ -83,6 +83,52 @@ func (r *postgresCustomerRepository) SearchCustomers(ctx context.Context, tenant
 	return list, false, nil
 }
 
+// readCustomerAndSamePhone reads one customer's info and other customers sharing
+// the same phone number. It is shared between GetCustomer and UpdateCustomer.
+func readCustomerAndSamePhone(ctx context.Context, q sqlQuerier, tenantID, customerID string) (model.CustomerInfo, []model.CustomerSamePhone, error) {
+	var customer model.CustomerInfo
+	err := q.QueryRowContext(ctx, `
+		SELECT id, name_kana, name, phone_number, email, counseling_note, note, `+updatedAtSQL("c")+`
+		FROM customers c
+		WHERE c.tenant_id = $1 AND c.id = $2 AND c.deleted_at IS NULL
+	`, tenantID, customerID).Scan(
+		&customer.ID, &customer.NameKana, &customer.Name,
+		&customer.Phone, &customer.Email, &customer.CounselingNote, &customer.Note, &customer.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.CustomerInfo{}, nil, ErrNotFound
+	}
+	if err != nil {
+		return model.CustomerInfo{}, nil, err
+	}
+
+	samePhone := []model.CustomerSamePhone{}
+	if customer.Phone != nil {
+		spRows, err := q.QueryContext(ctx, `
+			SELECT id, name_kana
+			FROM customers
+			WHERE tenant_id = $1 AND phone_number = $2 AND name_kana != $3 AND deleted_at IS NULL
+			ORDER BY name_kana, id
+		`, tenantID, *customer.Phone, customer.NameKana)
+		if err != nil {
+			return model.CustomerInfo{}, nil, err
+		}
+		defer spRows.Close()
+		for spRows.Next() {
+			var c model.CustomerSamePhone
+			if err := spRows.Scan(&c.ID, &c.NameKana); err != nil {
+				return model.CustomerInfo{}, nil, err
+			}
+			samePhone = append(samePhone, c)
+		}
+		if err := spRows.Err(); err != nil {
+			return model.CustomerInfo{}, nil, err
+		}
+	}
+
+	return customer, samePhone, nil
+}
+
 func (r *postgresCustomerRepository) GetCustomer(ctx context.Context, tenantID, customerID string, now time.Time) (model.CustomerDetail, error) {
 	// All parts are read from one snapshot: otherwise a record that is saved in the
 	// meantime could be shown with its old total and its new items.
@@ -93,46 +139,10 @@ func (r *postgresCustomerRepository) GetCustomer(ctx context.Context, tenantID, 
 	defer tx.Rollback() //nolint
 
 	var detail model.CustomerDetail
-	var phone *string
 
-	err = tx.QueryRowContext(ctx, `
-		SELECT id, name_kana, name, phone_number, email, counseling_note, note
-		FROM customers
-		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
-	`, tenantID, customerID).Scan(
-		&detail.Customer.ID, &detail.Customer.NameKana, &detail.Customer.Name,
-		&phone, &detail.Customer.Email, &detail.Customer.CounselingNote, &detail.Customer.Note,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return model.CustomerDetail{}, ErrNotFound
-	}
+	detail.Customer, detail.SamePhone, err = readCustomerAndSamePhone(ctx, tx, tenantID, customerID)
 	if err != nil {
 		return model.CustomerDetail{}, err
-	}
-	detail.Customer.Phone = phone
-
-	detail.SamePhone = []model.CustomerSamePhone{}
-	if phone != nil {
-		spRows, err := tx.QueryContext(ctx, `
-			SELECT id, name_kana
-			FROM customers
-			WHERE tenant_id = $1 AND phone_number = $2 AND name_kana != $3 AND deleted_at IS NULL
-			ORDER BY name_kana, id
-		`, tenantID, *phone, detail.Customer.NameKana)
-		if err != nil {
-			return model.CustomerDetail{}, err
-		}
-		defer spRows.Close()
-		for spRows.Next() {
-			var c model.CustomerSamePhone
-			if err := spRows.Scan(&c.ID, &c.NameKana); err != nil {
-				return model.CustomerDetail{}, err
-			}
-			detail.SamePhone = append(detail.SamePhone, c)
-		}
-		if err := spRows.Err(); err != nil {
-			return model.CustomerDetail{}, err
-		}
 	}
 
 	upcoming, err := queryAdminReservations(ctx, tx, tenantID,
@@ -143,62 +153,11 @@ func (r *postgresCustomerRepository) GetCustomer(ctx context.Context, tenantID, 
 	}
 	detail.Upcoming = upcoming
 
-	rrows, err := tx.QueryContext(ctx, `
-		SELECT tr.id, to_char(tr.visited_on, 'YYYY-MM-DD'), tr.staff_id, s.name, tr.total_price,
-			tr.content, tr.note, r.request_note, tr.reservation_id, `+recordUpdatedAt+`
-		FROM treatment_records tr
-		JOIN staff s ON s.tenant_id = tr.tenant_id AND s.id = tr.staff_id
-		LEFT JOIN reservations r ON r.tenant_id = tr.tenant_id AND r.id = tr.reservation_id
-		WHERE tr.tenant_id = $1 AND tr.customer_id = $2 AND tr.deleted_at IS NULL
-		ORDER BY tr.visited_on DESC, tr.created_at DESC, tr.id
-	`, tenantID, customerID)
+	records, err := readRecordsByCustomer(ctx, tx, tenantID, customerID)
 	if err != nil {
 		return model.CustomerDetail{}, err
 	}
-	defer rrows.Close()
-
-	detail.Records = []model.TreatmentRecord{}
-	recIndex := map[string]int{}
-	recIDs := []string{}
-	for rrows.Next() {
-		var rec model.TreatmentRecord
-		rec.Items = []model.TreatmentRecordItem{}
-		if err := rrows.Scan(&rec.ID, &rec.VisitedOn, &rec.StaffID, &rec.StaffName, &rec.TotalPrice,
-			&rec.Content, &rec.Note, &rec.RequestNote, &rec.ReservationID, &rec.UpdatedAt); err != nil {
-			return model.CustomerDetail{}, err
-		}
-		recIndex[rec.ID] = len(detail.Records)
-		recIDs = append(recIDs, rec.ID)
-		detail.Records = append(detail.Records, rec)
-	}
-	if err := rrows.Err(); err != nil {
-		return model.CustomerDetail{}, err
-	}
-
-	if len(recIDs) > 0 {
-		irows, err := tx.QueryContext(ctx, `
-			SELECT treatment_record_id, menu_id, menu_name, price, duration_minutes
-			FROM treatment_record_items
-			WHERE tenant_id = $1 AND treatment_record_id = ANY($2) AND deleted_at IS NULL
-			ORDER BY created_at, id
-		`, tenantID, pq.Array(recIDs))
-		if err != nil {
-			return model.CustomerDetail{}, err
-		}
-		defer irows.Close()
-		for irows.Next() {
-			var recID string
-			var item model.TreatmentRecordItem
-			if err := irows.Scan(&recID, &item.MenuID, &item.Name, &item.Price, &item.DurationMinutes); err != nil {
-				return model.CustomerDetail{}, err
-			}
-			rec := &detail.Records[recIndex[recID]]
-			rec.Items = append(rec.Items, item)
-		}
-		if err := irows.Err(); err != nil {
-			return model.CustomerDetail{}, err
-		}
-	}
+	detail.Records = records
 
 	stRows, err := tx.QueryContext(ctx, `
 		SELECT id, name FROM staff
@@ -243,4 +202,54 @@ func (r *postgresCustomerRepository) GetCustomer(ctx context.Context, tenantID, 
 	}
 
 	return detail, nil
+}
+
+func (r *postgresCustomerRepository) UpdateCustomer(ctx context.Context, tenantID, customerID string, input model.CustomerInput) (model.CustomerInfo, []model.CustomerSamePhone, error) {
+	var customer model.CustomerInfo
+	var samePhone []model.CustomerSamePhone
+
+	err := withTenantLock(ctx, r.db, tenantID, func(tx *sql.Tx) error {
+		var currentUpdatedAt string
+		err := tx.QueryRowContext(ctx, `
+			SELECT `+updatedAtSQL("c")+`
+			FROM customers c
+			WHERE c.tenant_id = $1 AND c.id = $2 AND c.deleted_at IS NULL
+		`, tenantID, customerID).Scan(&currentUpdatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		if currentUpdatedAt != input.UpdatedAt {
+			return ErrVersionConflict
+		}
+
+		query := `UPDATE customers SET name_kana = $3, name = $4, counseling_note = $5, note = $6, updated_at = clock_timestamp()`
+		args := []any{tenantID, customerID, input.NameKana, input.Name, input.CounselingNote, input.Note}
+
+		if input.UpdatePhone {
+			args = append(args, input.Phone)
+			query += `, phone_number = $` + strconv.Itoa(len(args))
+		}
+		if input.UpdateEmail {
+			args = append(args, input.Email)
+			query += `, email = $` + strconv.Itoa(len(args))
+		}
+		query += ` WHERE tenant_id = $1 AND id = $2`
+
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			if hasSQLState(err, "23505") {
+				return ErrCustomerExists
+			}
+			return err
+		}
+
+		var cerr error
+		customer, samePhone, cerr = readCustomerAndSamePhone(ctx, tx, tenantID, customerID)
+		return cerr
+	})
+
+	return customer, samePhone, err
 }

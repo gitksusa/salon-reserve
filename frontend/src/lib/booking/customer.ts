@@ -75,7 +75,7 @@ export function noteLength(note: string): number {
   return Array.from(note.trim()).length
 }
 
-function normalizeKana(s: string): string {
+export function normalizeKana(s: string): string {
   // half-width kana to full-width, then hiragana to katakana
   return s
     .trim()
@@ -83,8 +83,20 @@ function normalizeKana(s: string): string {
     .replace(/[ぁ-ゖ]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60))
 }
 
-function normalizePhone(s: string): string {
+export function normalizePhone(s: string): string {
   return s.normalize('NFKC').replace(/[\s()\-‐‑‒–—―−ー]/g, '')
+}
+
+export function isValidKana(s: string): boolean {
+  return /^[ァ-ヶー]{1,30}$/.test(s)
+}
+
+export function isValidPhone(s: string): boolean {
+  return /^0[0-9]{9,10}$/.test(s)
+}
+
+export function isValidEmail(s: string): boolean {
+  return s.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)
 }
 
 // The same rules as the API (backend/internal/handler/public.go)
@@ -103,12 +115,11 @@ export function validateCustomer(form: CustomerForm): {
     if (value === '') errors[field] = REQUIRED
     else if (!ok) errors[field] = FIELD_MESSAGES[field]
   }
-  const isKana = (s: string) => /^[ァ-ヶー]{1,30}$/.test(s)
 
-  check('sei', sei, isKana(sei))
-  check('mei', mei, isKana(mei))
-  check('phone', form.phone.trim(), /^0[0-9]{9,10}$/.test(phone))
-  check('email', email, email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+  check('sei', sei, isValidKana(sei))
+  check('mei', mei, isValidKana(mei))
+  check('phone', form.phone.trim(), isValidPhone(phone))
+  check('email', email, isValidEmail(email))
   if (contactMethod === '') errors.contactMethod = FIELD_MESSAGES.contactMethod
   if (visitType === '') errors.visitType = FIELD_MESSAGES.visitType
   if (noteLength(form.requestNote) > MAX_NOTE_LENGTH) errors.requestNote = FIELD_MESSAGES.requestNote

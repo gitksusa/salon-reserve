@@ -227,6 +227,7 @@ type CustomerInfo struct {
 	Email          *string `json:"email"`
 	CounselingNote *string `json:"counselingNote"`
 	Note           *string `json:"note"`
+	UpdatedAt      string  `json:"updatedAt"`
 }
 
 // CustomerDetail is the full response for one customer.
@@ -251,6 +252,8 @@ type TreatmentRecord struct {
 	RequestNote   *string               `json:"requestNote"`
 	ReservationID *string               `json:"reservationId"`
 	UpdatedAt     string                `json:"updatedAt"`
+	StartTime     *string               `json:"startTime"`
+	EndTime       *string               `json:"endTime"`
 	Items         []TreatmentRecordItem `json:"items"`
 }
 
@@ -292,4 +295,17 @@ type TreatmentRecordItemInput struct {
 	Name            string
 	Price           int
 	DurationMinutes *int
+}
+
+// CustomerInput holds validated inputs for customer update.
+type CustomerInput struct {
+	UpdatedAt      string // what the customer had when it was opened
+	NameKana       string // combined "セイ メイ"
+	Name           *string
+	UpdatePhone    bool
+	Phone          *string // only meaningful when UpdatePhone is true; nil means clear
+	UpdateEmail    bool
+	Email          *string // only meaningful when UpdateEmail is true; nil means clear
+	CounselingNote *string
+	Note           *string
 }

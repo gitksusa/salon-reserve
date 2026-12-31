@@ -24,6 +24,7 @@ var ErrVersionConflict = errors.New("version conflict")
 var ErrInvalidStatus = errors.New("invalid status")
 var ErrStaffNotFound = errors.New("staff not found")
 var ErrMenuNotFound = errors.New("menu not found")
+var ErrCustomerExists = errors.New("customer exists")
 
 // sqlQuerier abstracts *sql.DB and *sql.Tx so SQL helpers can be shared.
 type sqlQuerier interface {

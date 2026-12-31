@@ -111,6 +111,7 @@ func TestTreatmentRecord_UpdateAllFields(t *testing.T) {
 	assert.Equal(t, model.TreatmentRecord{
 		ID: otherRecID, VisitedOn: "2027-01-07", StaffID: e.staffID, StaffName: "スタッフ", TotalPrice: detail.Records[1].TotalPrice,
 		ReservationID: detail.Records[1].ReservationID, UpdatedAt: detail.Records[1].UpdatedAt,
+		StartTime: sp("10:00"), EndTime: sp("11:00"),
 		Items: []model.TreatmentRecordItem{{MenuID: &e.menuID, Name: "ほかの記録", Price: 5500, DurationMinutes: ip(60)}},
 	}, detail.Records[1])
 
