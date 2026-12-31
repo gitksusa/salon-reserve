@@ -41,7 +41,7 @@
 
 - 同じ送信が2回届いても、予約は1件だけにする。WEB予約では`idempotency_key`を必須とし、2回目には1回目の結果を返す。
 - メールは保存後に送る。送信に失敗しても予約は成立する。
-- 入力された氏名・電話番号・メールは、予約にも控えとして残す。
+- 入力された氏名・電話番号・メールは、予約にも控えとして残す。管理画面の予約には、カナ氏名と電話番号は顧客の今の値を、メールは予約のときに入力された値を表示する。
 - 担当者の選択を作ったら、確認画面にも担当者を出す。指名しないときは「指名なし」とする。
 
 ### 3.2 予約表の記号（上から順に判定）
@@ -185,7 +185,7 @@
 - 同じ店舗の処理は1つずつ順番に行われる。他の店舗は待たされない。1店舗の操作は多くないため、行ごとに細かくロックするより、間違えにくさを優先した。
 - 外部への通信（メール送信など）は、ロックの外で行う。
 - 時間の重なりは、これとは別にDBの制約でも拒否する。
-- 予約の編集画面は`version`、施術記録の編集画面は`updatedAt`を送り、開いた後に他の人が変えていたら保存せず、読み直しを求める。
+- 予約の編集画面は`version`、施術記録と顧客の編集画面は`updatedAt`を送り、開いた後に他の人が変えていたら保存せず、読み直しを求める。
 
 ## 7. 将来の追加
 
@@ -281,7 +281,7 @@
 | `/api/admin/tenants/{slug}/reservations/{reservationId}/complete` | 来店完了にする（POST） | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/reservations/{reservationId}/reopen` | 来店完了を取り消す（POST） | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/customers/search` | 顧客の一覧・検索（POST） | Cookie + 所属確認 |
-| `/api/admin/tenants/{slug}/customers/{customerId}` | 顧客の詳細・施術履歴（GET） | Cookie + 所属確認 |
+| `/api/admin/tenants/{slug}/customers/{customerId}` | 顧客の詳細・施術履歴（GET）、基本情報の変更（PUT） | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/treatment-records/{recordId}` | 施術記録を直す（PUT） | Cookie + 所属確認 |
 | `/healthz` | ヘルスチェック（APIサーバー） | なし |
 
