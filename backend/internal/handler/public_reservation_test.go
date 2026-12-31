@@ -361,11 +361,12 @@ func TestCreateReservation_Shape(t *testing.T) {
 	dec.DisallowUnknownFields()
 	var resp struct {
 		Reservation struct {
-			Date      string `json:"date"`
-			StartTime string `json:"startTime"`
-			EndTime   string `json:"endTime"`
-			StaffName string `json:"staffName"`
-			Menus     []struct {
+			Date        string `json:"date"`
+			StartTime   string `json:"startTime"`
+			EndTime     string `json:"endTime"`
+			StaffName   string `json:"staffName"`
+			IsNominated bool   `json:"isNominated"`
+			Menus       []struct {
 				Name            string `json:"name"`
 				Price           int    `json:"price"`
 				DurationMinutes int    `json:"durationMinutes"`
@@ -385,6 +386,7 @@ func TestCreateReservation_Shape(t *testing.T) {
 	assert.Equal(t, "15:00", r2.StartTime)
 	assert.Equal(t, "16:00", r2.EndTime)
 	assert.Equal(t, "サンプル 花子", r2.StaffName)
+	assert.Contains(t, w.Body.String(), `"isNominated":false`)
 	assert.Equal(t, 60, r2.TotalMinutes)
 	assert.Equal(t, 5500, r2.TotalPrice)
 	require.Len(t, r2.Menus, 1)
@@ -1115,4 +1117,272 @@ func TestCreateReservation_TenantDeletedWhileWaiting(t *testing.T) {
 	var cnt int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM reservations`).Scan(&cnt))
 	assert.Equal(t, 0, cnt)
+}
+
+// ---------- 担当者の指名 ----------
+
+// insertStaffOrdered inserts active staff; a smaller offset means registered earlier.
+func insertStaffOrdered(t *testing.T, db *sql.DB, tenantID, name string, offset int) string {
+	t.Helper()
+	var id string
+	require.NoError(t, db.QueryRow(`
+		INSERT INTO staff (tenant_id, name, is_active, created_at)
+		VALUES ($1, $2, true, now() + $3 * interval '1 second') RETURNING id
+	`, tenantID, name, offset).Scan(&id))
+	return id
+}
+
+// nominateEnv is one shop with 花子 (registered first) and 葉子, and one 60 minute menu.
+type nominateEnv struct {
+	db                                 *sql.DB
+	r                                  *gin.Engine
+	tenantID, hanakoID, yokoID, menuID string
+	requests                           int
+}
+
+func newNominateEnv(t *testing.T) *nominateEnv {
+	t.Helper()
+	db := newResvDB(t)
+	e := &nominateEnv{db: db, r: newResvRouterDB(t, db, fixedResvNow)}
+	e.tenantID = setupResvTenantDB(t, db, "nominate", "指名")
+	e.hanakoID = insertStaffOrdered(t, db, e.tenantID, "花子", 0)
+	e.yokoID = insertStaffOrdered(t, db, e.tenantID, "葉子", 1)
+	e.menuID = insertMenuRow(t, db, e.tenantID, "60分", 5500, 60)
+	return e
+}
+
+// body is a request of a new customer. staffID nil leaves the field out.
+func (e *nominateEnv) body(start string, staffID any) map[string]any {
+	e.requests++
+	b := resvBody(e.menuID, start, fmt.Sprintf("99000000-0000-0000-0000-%012d", e.requests))
+	b["phone"] = fmt.Sprintf("090%08d", e.requests)
+	if staffID != nil {
+		b["staffId"] = staffID
+	}
+	return b
+}
+
+func (e *nominateEnv) exec(t *testing.T, query string, args ...any) {
+	t.Helper()
+	_, err := e.db.Exec(query, args...)
+	require.NoError(t, err)
+}
+
+// chosenBy returns "phone=staff" of each booking.
+func (e *nominateEnv) chosenBy(t *testing.T) string {
+	t.Helper()
+	var s string
+	require.NoError(t, e.db.QueryRow(`
+		SELECT coalesce(string_agg(r.guest_phone || '=' || s.name, ' ' ORDER BY r.guest_phone), '')
+		FROM reservations r JOIN staff s ON s.id = r.staff_id
+		WHERE r.kind = 'booking'
+	`).Scan(&s))
+	return s
+}
+
+// saved returns "staff/is_nominated" of each booking, and the number of customers.
+func (e *nominateEnv) saved(t *testing.T) (string, int) {
+	t.Helper()
+	var bookings string
+	var customers int
+	require.NoError(t, e.db.QueryRow(`
+		SELECT coalesce(string_agg(s.name || '/' || r.is_nominated, ' ' ORDER BY r.start_at, s.name), ''),
+			(SELECT count(*) FROM customers)
+		FROM reservations r JOIN staff s ON s.id = r.staff_id
+		WHERE r.kind = 'booking'
+	`).Scan(&bookings, &customers))
+	return bookings, customers
+}
+
+// reserved returns "staff/isNominated" of the response.
+func reserved(t *testing.T, w *httptest.ResponseRecorder, status int) string {
+	t.Helper()
+	require.Equal(t, status, w.Code, w.Body.String())
+	var resp struct {
+		Reservation model.ReservationInfo `json:"reservation"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	return fmt.Sprintf("%s/%t", resp.Reservation.StaffName, resp.Reservation.IsNominated)
+}
+
+func TestCreateReservation_Nominated(t *testing.T) {
+	e := newNominateEnv(t)
+
+	// both are free: 葉子 only when she is chosen
+	assert.Equal(t, "葉子/true", reserved(t, doPostReserve(t, e.r, "nominate", e.body("10:00", e.yokoID)), http.StatusCreated))
+	assert.Equal(t, "花子/false", reserved(t, doPostReserve(t, e.r, "nominate", e.body("11:00", nil)), http.StatusCreated))
+	withNull := e.body("12:00", nil)
+	withNull["staffId"] = nil
+	assert.Equal(t, "花子/false", reserved(t, doPostReserve(t, e.r, "nominate", withNull), http.StatusCreated))
+	assert.Equal(t, "花子/true", reserved(t, doPostReserve(t, e.r, "nominate", e.body("13:00", e.hanakoID)), http.StatusCreated))
+
+	bookings, _ := e.saved(t)
+	assert.Equal(t, "葉子/true 花子/false 花子/false 花子/true", bookings)
+}
+
+// The nominated person is never replaced, even if someone else is free.
+func TestCreateReservation_NominatedBusy(t *testing.T) {
+	e := newNominateEnv(t)
+	start := time.Date(2027, 1, 8, 10, 0, 0, 0, resvJST)
+	insertBlockReservation(t, e.db, e.tenantID, e.hanakoID, start, start.Add(time.Hour))
+
+	w := doPostReserve(t, e.r, "nominate", e.body("10:30", strings.ToUpper(e.hanakoID)))
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.JSONEq(t, `{"error":"slot unavailable"}`, w.Body.String())
+	bookings, customers := e.saved(t)
+	assert.Empty(t, bookings)
+	assert.Zero(t, customers)
+
+	assert.Equal(t, "葉子/true", reserved(t, doPostReserve(t, e.r, "nominate", e.body("10:30", e.yokoID)), http.StatusCreated))
+}
+
+// unavailableStaff returns people who cannot be nominated at the tenant.
+func unavailableStaff(t *testing.T, db *sql.DB, tenantID, otherTenantID string) map[string]string {
+	t.Helper()
+	deletedID := insertActiveStaff(t, db, tenantID, "削除済み")
+	_, err := db.Exec(`UPDATE staff SET deleted_at = now() WHERE id = $1`, deletedID)
+	require.NoError(t, err)
+	return map[string]string{
+		"停止中":   insertInactiveStaff(t, db, tenantID, "停止中"),
+		"削除済み":  deletedID,
+		"他店":    insertActiveStaff(t, db, otherTenantID, "他店"),
+		"存在しない": "00000000-0000-0000-0000-000000000099",
+	}
+}
+
+func TestCreateReservation_NominatedUnavailable(t *testing.T) {
+	e := newNominateEnv(t)
+	otherTenantID := setupResvTenantDB(t, e.db, "other", "他店")
+	check := func(name, staffID string) {
+		t.Helper()
+		w := doPostReserve(t, e.r, "nominate", e.body("10:00", staffID))
+		assert.Equal(t, http.StatusConflict, w.Code, name)
+		assert.JSONEq(t, `{"error":"staff unavailable"}`, w.Body.String(), name)
+	}
+	for name, staffID := range unavailableStaff(t, e.db, e.tenantID, otherTenantID) {
+		check(name, staffID)
+	}
+
+	// a stopped menu is reported first
+	stopped := insertInactiveStaff(t, e.db, e.tenantID, "停止中2")
+	e.exec(t, `UPDATE menus SET is_active = false WHERE id = $1`, e.menuID)
+	w := doPostReserve(t, e.r, "nominate", e.body("10:00", stopped))
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.JSONEq(t, `{"error":"menu changed"}`, w.Body.String())
+	e.exec(t, `UPDATE menus SET is_active = true WHERE id = $1`, e.menuID)
+
+	e.exec(t, `UPDATE tenant_booking_settings SET is_staff_selection_enabled = false WHERE tenant_id = $1`, e.tenantID)
+	check("設定オフ", e.yokoID)
+	bookings, customers := e.saved(t)
+	assert.Empty(t, bookings)
+	assert.Zero(t, customers)
+	assert.Equal(t, "花子/false", reserved(t, doPostReserve(t, e.r, "nominate", e.body("10:00", nil)), http.StatusCreated))
+}
+
+func TestCreateReservation_NominatedInvalid(t *testing.T) {
+	e := newNominateEnv(t)
+	check := func(b map[string]any, want string) {
+		t.Helper()
+		w := doPostReserve(t, e.r, "nominate", b)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.JSONEq(t, `{"error":"invalid request","fields":`+want+`}`, w.Body.String())
+	}
+	for _, v := range []any{"", "x", 123, true, []string{e.yokoID}} {
+		check(e.body("10:00", v), `["staffId"]`)
+	}
+	b := e.body("10:00", "x")
+	b["menuIds"], b["date"] = []string{}, "x"
+	check(b, `["menuIds","staffId","date"]`)
+}
+
+func TestCreateReservation_NominatedWhileWaiting(t *testing.T) {
+	for name, update := range map[string]string{
+		"停止された":     `UPDATE staff SET is_active = false WHERE tenant_id = $1 AND name = '葉子'`,
+		"設定がオフになった": `UPDATE tenant_booking_settings SET is_staff_selection_enabled = false WHERE tenant_id = $1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newNominateEnv(t)
+			tx, err := e.db.Begin()
+			require.NoError(t, err)
+			defer tx.Rollback() //nolint
+			_, err = tx.Exec(`SELECT 1 FROM tenant_booking_settings WHERE tenant_id = $1 FOR UPDATE`, e.tenantID)
+			require.NoError(t, err)
+
+			body := e.body("10:00", e.yokoID)
+			done := make(chan *httptest.ResponseRecorder)
+			go func() { done <- doPostReserve(t, e.r, "nominate", body) }()
+			waitForLock(t, e.db, "FROM tenant_booking_settings")
+			_, err = tx.Exec(update, e.tenantID)
+			require.NoError(t, err)
+			require.NoError(t, tx.Commit())
+
+			w := <-done
+			assert.Equal(t, http.StatusConflict, w.Code)
+			assert.JSONEq(t, `{"error":"staff unavailable"}`, w.Body.String())
+			bookings, customers := e.saved(t)
+			assert.Empty(t, bookings)
+			assert.Zero(t, customers)
+		})
+	}
+}
+
+func TestCreateReservation_Concurrent_Nominated(t *testing.T) {
+	// postAll sends one request for each person at the same time.
+	postAll := func(e *nominateEnv, staffIDs ...string) map[string]int {
+		results := make([]*httptest.ResponseRecorder, len(staffIDs))
+		var wg sync.WaitGroup
+		for i, staffID := range staffIDs {
+			body := e.body("10:00", staffID)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				results[i] = doPostReserve(t, e.r, "nominate", body)
+			}()
+		}
+		wg.Wait()
+		return countResults(results)
+	}
+
+	t.Run("同じ人", func(t *testing.T) {
+		e := newNominateEnv(t)
+		got := postAll(e, e.hanakoID, e.hanakoID, e.hanakoID, e.hanakoID, e.hanakoID)
+		assert.Equal(t, map[string]int{"201": 1, "409 slot unavailable": 4}, got)
+		bookings, customers := e.saved(t)
+		assert.Equal(t, "花子/true", bookings)
+		assert.Equal(t, 1, customers)
+	})
+	t.Run("別の人", func(t *testing.T) {
+		e := newNominateEnv(t)
+		assert.Equal(t, map[string]int{"201": 2}, postAll(e, e.hanakoID, e.yokoID))
+		assert.Equal(t, "09000000001=花子 09000000002=葉子", e.chosenBy(t)) // in the order of postAll
+	})
+}
+
+// The first result is returned whatever staffId the second request has.
+func TestCreateReservation_NominatedSentTwice(t *testing.T) {
+	e := newNominateEnv(t)
+	first := e.body("10:00", e.yokoID)
+	w := doPostReserve(t, e.r, "nominate", first)
+	require.Equal(t, "葉子/true", reserved(t, w, http.StatusCreated))
+	e.exec(t, `UPDATE staff SET is_active = false WHERE id = $1`, e.yokoID)
+
+	for _, staffID := range []any{e.yokoID, e.hanakoID, nil} {
+		first["staffId"] = staffID
+		again := doPostReserve(t, e.r, "nominate", first)
+		assert.Equal(t, http.StatusOK, again.Code)
+		assert.JSONEq(t, w.Body.String(), again.Body.String())
+	}
+	bookings, _ := e.saved(t)
+	assert.Equal(t, "葉子/true", bookings)
+}
+
+func TestAdminReservations_ShowNominated(t *testing.T) {
+	e := newAdminResvEnv(t)
+	body := resvBody(e.menuID, "10:00", "99000000-0000-0000-0000-000000000001")
+	body["staffId"] = e.staffID
+	reserved(t, doPostReserve(t, newResvRouterDB(t, e.db, fixedResvNow), "shop", body), http.StatusCreated)
+
+	list := e.list(t, e.router(fixedResvNow(), false), "?from=2027-01-08").Reservations
+	require.Len(t, list, 1)
+	assert.True(t, list[0].IsNominated)
 }

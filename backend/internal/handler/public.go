@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -80,8 +81,14 @@ func (h *PublicHandler) GetAvailability(c *gin.Context) {
 		return
 	}
 
-	// 2. Validate menuId
-	menuIDs, err := normalizeMenuIDs(c.QueryArray("menuId"))
+	// 2. Validate menuId. A part that cannot be read would otherwise be dropped
+	// silently, and the answer would be for something else.
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
+		return
+	}
+	menuIDs, err := normalizeMenuIDs(query["menuId"])
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
 		return
@@ -89,7 +96,7 @@ func (h *PublicHandler) GetAvailability(c *gin.Context) {
 
 	// 3. Validate from
 	var fromDate time.Time
-	if fromStr := c.Query("from"); fromStr != "" {
+	if fromStr := query.Get("from"); fromStr != "" {
 		parsed, perr := time.ParseInLocation("2006-01-02", fromStr, jst)
 		if perr != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
@@ -108,7 +115,14 @@ func (h *PublicHandler) GetAvailability(c *gin.Context) {
 		fromDate = todayJST
 	}
 
-	// 4. Fetch and validate menus
+	// 4. Validate staffId (optional)
+	nominatedStaffID, err := normalizeStaffID(query["staffId"])
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
+		return
+	}
+
+	// 5. Fetch and validate menus
 	menus, err := h.repo.GetMenusForAvailability(ctx, settings.TenantID, menuIDs)
 	if err != nil {
 		log.Printf("GetMenusForAvailability tenant=%q: %v", settings.TenantID, err)
@@ -126,15 +140,29 @@ func (h *PublicHandler) GetAvailability(c *gin.Context) {
 		totalPrice += m.Price
 	}
 
-	// 5. Fetch active staff
-	staffIDs, err := h.repo.GetActiveStaffIDs(ctx, settings.TenantID)
-	if err != nil {
-		log.Printf("GetActiveStaffIDs tenant=%q: %v", settings.TenantID, err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
-		return
+	// 6. The staff whose free time counts: the nominated one, or everyone active
+	staffIDs := []string{nominatedStaffID}
+	if nominatedStaffID != "" {
+		err := h.repo.CheckNominatedStaff(ctx, settings.TenantID, settings.IsStaffSelectionEnabled, nominatedStaffID)
+		if errors.Is(err, repository.ErrStaffUnavailable) {
+			c.JSON(http.StatusConflict, gin.H{"error": "staff unavailable"})
+			return
+		}
+		if err != nil {
+			log.Printf("CheckNominatedStaff tenant=%q: %v", settings.TenantID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+			return
+		}
+	} else {
+		staffIDs, err = h.repo.GetActiveStaffIDs(ctx, settings.TenantID)
+		if err != nil {
+			log.Printf("GetActiveStaffIDs tenant=%q: %v", settings.TenantID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+			return
+		}
 	}
 
-	// 6. Fetch reservations in the 7-day window
+	// 7. Fetch reservations in the 7-day window
 	windowStart := fromDate
 	windowEnd := fromDate.AddDate(0, 0, 7)
 	resvs, err := h.repo.GetReservationsInWindow(ctx, settings.TenantID, windowStart, windowEnd)
@@ -144,7 +172,7 @@ func (h *PublicHandler) GetAvailability(c *gin.Context) {
 		return
 	}
 
-	// 7. Build table
+	// 8. Build table
 	days := booking.BuildTable(booking.Params{
 		Now:            nowTime,
 		From:           fromDate,
@@ -182,7 +210,7 @@ func (h *PublicHandler) GetAvailability(c *gin.Context) {
 // ---------- CreateReservation ----------
 
 var reservationFields = []string{
-	"menuIds", "date", "time",
+	"menuIds", "staffId", "date", "time",
 	"totalMinutes", "totalPrice",
 	"lastNameKana", "firstNameKana",
 	"phone", "email",
@@ -227,18 +255,19 @@ func (h *PublicHandler) CreateReservation(c *gin.Context) {
 	}
 
 	input := model.CreateReservationInput{
-		TenantID:       settings.TenantID,
-		MenuIDs:        validated.MenuIDs,
-		StartAt:        validated.StartAt,
-		TotalMinutes:   validated.TotalMinutes,
-		TotalPrice:     validated.TotalPrice,
-		NameKana:       validated.NameKana,
-		Phone:          validated.Phone,
-		Email:          validated.Email,
-		ContactMethod:  validated.ContactMethod,
-		VisitType:      validated.VisitType,
-		RequestNote:    validated.RequestNote,
-		IdempotencyKey: validated.IdempotencyKey,
+		TenantID:         settings.TenantID,
+		MenuIDs:          validated.MenuIDs,
+		NominatedStaffID: validated.NominatedStaffID,
+		StartAt:          validated.StartAt,
+		TotalMinutes:     validated.TotalMinutes,
+		TotalPrice:       validated.TotalPrice,
+		NameKana:         validated.NameKana,
+		Phone:            validated.Phone,
+		Email:            validated.Email,
+		ContactMethod:    validated.ContactMethod,
+		VisitType:        validated.VisitType,
+		RequestNote:      validated.RequestNote,
+		IdempotencyKey:   validated.IdempotencyKey,
 	}
 
 	info, isNew, err := h.repo.CreateReservation(ctx, input, h.now)
@@ -250,6 +279,8 @@ func (h *PublicHandler) CreateReservation(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": "menu changed"})
 		case errors.Is(err, repository.ErrSlotUnavailable):
 			c.JSON(http.StatusConflict, gin.H{"error": "slot unavailable"})
+		case errors.Is(err, repository.ErrStaffUnavailable):
+			c.JSON(http.StatusConflict, gin.H{"error": "staff unavailable"})
 		case errors.Is(err, repository.ErrPhoneOnly):
 			c.JSON(http.StatusConflict, gin.H{"error": "phone only"})
 		case errors.Is(err, repository.ErrLimitReached):
@@ -272,17 +303,18 @@ func (h *PublicHandler) CreateReservation(c *gin.Context) {
 
 // validatedReservation holds the parse+normalize results.
 type validatedReservation struct {
-	MenuIDs        []string
-	StartAt        time.Time
-	TotalMinutes   int
-	TotalPrice     int
-	NameKana       string
-	Phone          string
-	Email          string
-	ContactMethod  string
-	VisitType      string
-	RequestNote    *string
-	IdempotencyKey string
+	MenuIDs          []string
+	NominatedStaffID string // empty means no nomination
+	StartAt          time.Time
+	TotalMinutes     int
+	TotalPrice       int
+	NameKana         string
+	Phone            string
+	Email            string
+	ContactMethod    string
+	VisitType        string
+	RequestNote      *string
+	IdempotencyKey   string
 }
 
 // validateReservationRequest parses and validates the request body.
@@ -303,6 +335,15 @@ func validateReservationRequest(r *http.Request) (*validatedReservation, []strin
 		fields = append(fields, "menuIds")
 	} else {
 		res.MenuIDs = menuIDs
+	}
+
+	// staffId: missing or null means no nomination
+	if raw["staffId"] != nil {
+		staffID, staffErr := parseUUIDField(raw["staffId"])
+		if staffErr != nil {
+			fields = append(fields, "staffId")
+		}
+		res.NominatedStaffID = staffID
 	}
 
 	// date + time → StartAt
@@ -424,6 +465,17 @@ func normalizeMenuIDs(ids []string) ([]string, error) {
 		seen[out[i]] = true
 	}
 	return out, nil
+}
+
+// normalizeStaffID reads the optional query parameter. An empty result means no nomination.
+func normalizeStaffID(values []string) (string, error) {
+	if len(values) == 0 || (len(values) == 1 && values[0] == "") {
+		return "", nil
+	}
+	if len(values) > 1 || !uuidRe.MatchString(values[0]) {
+		return "", errors.New("invalid staff id")
+	}
+	return strings.ToLower(values[0]), nil
 }
 
 // parseLayout parses a string that must match the layout exactly ("9:00" is not "15:04").
