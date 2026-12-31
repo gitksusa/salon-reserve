@@ -6,10 +6,10 @@ export function useLeaveWarning(dirty: boolean) {
   useEffect(() => {
     if (!dirty) return
     const warn = (e: BeforeUnloadEvent) => e.preventDefault()
-    // Links inside the admin pages and the logout button do not cause "beforeunload"
+    // Links inside the admin pages, the logout button, and list action buttons do not cause "beforeunload"
     const ask = (e: MouseEvent) => {
-      if (!(e.target as Element).closest('a[href], header button')) return
-      if (window.confirm('直した内容は保存されていません。ほかの画面へ移りますか？')) return
+      if (!(e.target as Element).closest('a[href], header button, button[data-leave]')) return
+      if (window.confirm('直した内容は保存されていません。このまま進みますか？')) return
       e.preventDefault()
       e.stopPropagation()
     }

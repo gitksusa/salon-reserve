@@ -2,6 +2,9 @@
 
 import { ReactNode, Ref, useEffect, useImperativeHandle, useRef } from 'react'
 
+// A list whose rows are divided by thin lines
+export const LIST = 'divide-y divide-gray-200 border-y border-gray-200'
+
 export const inputStyle =
   'w-full border border-gray-300 rounded px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-blue-400'
 
@@ -88,6 +91,11 @@ export function ApiErrorMessage({ message }: ApiErrorMessageProps) {
       {message}
     </p>
   )
+}
+
+// Skeleton is a gray box in the place of something that is still loading.
+export function Skeleton({ className }: { className: string }) {
+  return <div aria-hidden className={`rounded bg-gray-200 ${className}`} />
 }
 
 export type DialogHandle = {

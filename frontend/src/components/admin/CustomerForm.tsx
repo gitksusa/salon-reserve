@@ -308,7 +308,7 @@ export function CustomerForm({ slug, customer, onSaved, onCancel }: Props) {
               編集に戻る
             </SecondaryButton>
             <PrimaryButton type="button" onClick={onCancel}>
-              消す
+              直した内容を消す
             </PrimaryButton>
           </div>
         </Dialog>

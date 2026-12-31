@@ -8,18 +8,14 @@ import {
   listRecentReservations,
   listReservationsByDate,
   type AdminReservation,
+  type CustomerInfo,
 } from '@/lib/admin/api'
 import { addDays, formatJaDate, weekdayFromDate } from '@/lib/booking/dates'
 import { formatDuration, formatPrice } from '@/lib/salon/format'
-import { Dialog, PrimaryButton, SecondaryButton, type DialogHandle } from '@/components/admin/ui'
+import { Dialog, LIST, PrimaryButton, SecondaryButton, Skeleton, type DialogHandle } from '@/components/admin/ui'
+import { CustomerPanel } from '@/components/admin/CustomerPanel'
 
 type Action = 'complete' | 'reopen'
-
-const STATUS: Record<AdminReservation['status'], { label: string; className: string }> = {
-  confirmed: { label: '確定', className: 'bg-blue-100 text-blue-700' },
-  completed: { label: '来店完了', className: 'bg-green-100 text-green-800' },
-  cancelled: { label: '取消', className: 'bg-gray-600 text-white' },
-}
 
 const DAYS = [0, 1, 2, 3, 4, 5, 6]
 
@@ -70,22 +66,32 @@ function problemFor(status: number): Problem {
 
 // ---------- one reservation ----------
 
-type CardProps = {
+type RowProps = {
   res: AdminReservation
-  slug: string
   showDate?: boolean
   message: string
   problem: Problem | undefined
+  isSelected: boolean
+  customerHref: string | null
   onAction: (action: Action) => void
   onReload: () => void
 }
 
-function ReservationCard({ res, slug, showDate = false, message, problem, onAction, onReload }: CardProps) {
+function ReservationRow({
+  res,
+  showDate = false,
+  message,
+  problem,
+  isSelected,
+  customerHref,
+  onAction,
+  onReload,
+}: RowProps) {
   const when = `${showDate ? jaDate(res.date) : ''}${timeRange(res)}`
 
   if (res.kind === 'block') {
     return (
-      <li className="border border-gray-200 rounded-lg px-4 py-3 bg-gray-100 text-sm text-gray-700">
+      <li className="px-4 py-3 bg-gray-100 text-sm text-gray-700">
         <p className="font-medium">{when}</p>
         <p>予約不可</p>
         <p>担当：{res.staffName}</p>
@@ -93,19 +99,34 @@ function ReservationCard({ res, slug, showDate = false, message, problem, onActi
     )
   }
 
-  const status = STATUS[res.status]
   const action: Action | null =
     res.status === 'confirmed' ? 'complete' : res.status === 'completed' ? 'reopen' : null
 
   return (
-    <li className="border border-gray-200 rounded-lg px-4 py-3 bg-white text-sm text-gray-700">
-      <div className="sm:flex sm:items-start sm:justify-between sm:gap-4">
-        <div className="min-w-0 break-words">
+    // The link covers the whole row. What can be pressed besides it is above it (z-10).
+    <li
+      className={`@container relative px-4 py-3 text-sm text-gray-700 ${isSelected ? 'bg-blue-50' : 'bg-white hover:bg-gray-50'}`}
+    >
+      <div className="@lg:flex @lg:items-start @lg:justify-between @lg:gap-4">
+        <div className="min-w-0 flex-1 break-words pr-6">
           <p className="flex flex-wrap items-center gap-2 font-medium text-gray-800">
             {when}
-            <span className={`text-xs px-1.5 py-0.5 rounded ${status.className}`}>{status.label}</span>
+            {res.status === 'completed' && <span className="text-xs text-green-700">来店完了</span>}
+            {res.status === 'cancelled' && (
+              <span className="text-xs px-1.5 py-0.5 rounded bg-gray-600 text-white">取消</span>
+            )}
           </p>
-          {res.nameKana && <p className="text-base text-gray-800">{res.nameKana} 様</p>}
+          {customerHref && (
+            <Link
+              id={`customer-link-${res.id}`}
+              href={customerHref}
+              scroll={false}
+              aria-current={isSelected ? 'true' : undefined}
+              className="block text-base text-gray-800 focus:outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-blue-600"
+            >
+              {res.nameKana} 様
+            </Link>
+          )}
           <p>{menuNames(res)}</p>
           <p>{total(res)}</p>
           <p>
@@ -113,54 +134,49 @@ function ReservationCard({ res, slug, showDate = false, message, problem, onActi
             {res.isNominated && '（指名）'}
           </p>
         </div>
-        <div className="mt-2 sm:mt-0 sm:shrink-0">
-          <div className="flex gap-2">
-            {res.customerId && (
-              <Link
-                href={`/admin/${slug}/customers/${res.customerId}`}
-                className="min-h-[44px] shrink-0 flex items-center justify-center border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-sm font-medium px-3 sm:px-5 rounded transition-colors"
-              >
-                顧客情報
-              </Link>
-            )}
-            {action && (
-              <SecondaryButton
-                id={`action-${res.id}`}
-                type="button"
-                onClick={() => onAction(action)}
-                tone={action === 'complete' ? 'success' : 'danger'}
-                className="flex-1 px-3! sm:px-5!"
-              >
-                {action === 'complete' ? '来店完了にする' : '来店完了を取り消す'}
-              </SecondaryButton>
-            )}
-          </div>
-          {message && (
-            <p aria-hidden className="mt-1 text-xs text-green-700 sm:text-right">
-              {message}
-            </p>
-          )}
-        </div>
+        {action && (
+          <SecondaryButton
+            id={`action-${res.id}`}
+            type="button"
+            onClick={() => onAction(action)}
+            tone={action === 'complete' ? 'success' : 'danger'}
+            className="relative z-10 mt-2 w-full @lg:mt-0 @lg:mr-6 @lg:w-auto @lg:shrink-0"
+            data-leave
+          >
+            {action === 'complete' ? '来店完了にする' : '来店完了を取り消す'}
+          </SecondaryButton>
+        )}
+      </div>
+      <span aria-hidden className="absolute right-4 top-3 text-lg leading-6 text-gray-400">
+        ›
+      </span>
+
+      <div className="relative">
+        <details className="relative z-10 w-fit max-w-full">
+          <summary className="min-h-[44px] w-fit content-center cursor-pointer text-blue-600">詳しく見る</summary>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 break-words">
+            <Detail label="電話番号">{res.phone}</Detail>
+            <Detail label="メールアドレス">{res.email}</Detail>
+            <Detail label="ご希望の連絡方法">
+              {res.contactMethod && (res.contactMethod === 'email' ? 'メール' : '電話')}
+            </Detail>
+            <Detail label="ご来店">
+              {res.visitType && (res.visitType === 'first' ? 'はじめて' : '2回目以降')}
+            </Detail>
+            <Detail label="ご要望">{res.requestNote}</Detail>
+            <Detail label="受付">{receivedAt(res)}</Detail>
+          </dl>
+        </details>
+        {/* Beside "詳しく見る", so that nothing below moves */}
+        {message && (
+          <p aria-hidden className="absolute right-0 top-0 flex h-11 items-center text-xs text-green-700">
+            {message}
+          </p>
+        )}
       </div>
 
-      <details>
-        <summary className="min-h-[44px] w-fit content-center cursor-pointer text-blue-600">詳しく見る</summary>
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 break-words">
-          <Detail label="電話番号">{res.phone}</Detail>
-          <Detail label="メールアドレス">{res.email}</Detail>
-          <Detail label="ご希望の連絡方法">
-            {res.contactMethod && (res.contactMethod === 'email' ? 'メール' : '電話')}
-          </Detail>
-          <Detail label="ご来店">
-            {res.visitType && (res.visitType === 'first' ? 'はじめて' : '2回目以降')}
-          </Detail>
-          <Detail label="ご要望">{res.requestNote}</Detail>
-          <Detail label="受付">{receivedAt(res)}</Detail>
-        </dl>
-      </details>
-
       {problem && (
-        <div role="alert" className="mt-2 text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2">
+        <div role="alert" className="relative z-10 mt-2 text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2">
           <p>{problem.text}</p>
           {problem.canReload && (
             <button type="button" onClick={onReload} className="min-h-[44px] underline">
@@ -245,6 +261,9 @@ function Reservations() {
   const searchParams = useSearchParams()
   const isRecent = searchParams.get('view') === 'recent'
   const from = searchParams.get('from')
+  const selectedReservation = searchParams.get('reservation')
+  const selectedCustomer = searchParams.get('customer')
+  const selectedRecord = searchParams.get('record')
 
   const [shown, setShown] = useState<Shown | null>(null)
   const [loading, setLoading] = useState(true)
@@ -256,7 +275,13 @@ function Reservations() {
   const [submitting, setSubmitting] = useState(false)
   // the reservation whose button gets the focus next
   const [focusId, setFocusId] = useState<string | null>(null)
+  // Changing this makes the panel start again, because a record was made or deleted
+  const [panelVersion, setPanelVersion] = useState(0)
+  // A button of the list made the panel start again, and keeps the focus
+  const [keepFocus, setKeepFocus] = useState(false)
   const requestRef = useRef<AbortController | null>(null)
+  // the reservation whose customer was on the right
+  const lastOpenedRef = useRef<string | null>(null)
 
   const load = useCallback(async () => {
     requestRef.current?.abort()
@@ -291,6 +316,20 @@ function Reservations() {
     if (focusId) document.getElementById(`action-${focusId}`)?.focus()
   }, [focusId])
 
+  // Back in the list, where it was hidden: go to where the customer was opened
+  useEffect(() => {
+    setKeepFocus(false)
+    if (selectedCustomer) {
+      lastOpenedRef.current = selectedReservation
+      return
+    }
+    if (window.matchMedia('(min-width: 1024px)').matches) return
+    const link = document.getElementById(`customer-link-${lastOpenedRef.current}`)
+    lastOpenedRef.current = null
+    link?.scrollIntoView({ block: 'center' })
+    link?.focus({ preventScroll: true })
+  }, [selectedCustomer, selectedReservation])
+
   function openConfirm(res: AdminReservation, action: Action) {
     const startsAt = Date.parse(`${res.date}T${res.startTime}:00+09:00`)
     setMessage(null)
@@ -316,10 +355,8 @@ function Reservations() {
       return
     }
     const updated = result.data.reservation
-    if (action === 'complete' && updated.customerId && updated.treatmentRecordId) {
-      router.push(`/admin/${slug}/customers/${updated.customerId}?record=${updated.treatmentRecordId}`)
-      return
-    }
+
+    // Update the reservation in the list
     setShown(
       (prev) =>
         prev && {
@@ -327,6 +364,18 @@ function Reservations() {
           reservations: prev.reservations.map((r) => (r.id === updated.id ? updated : r)),
         },
     )
+
+    if (updated.customerId === selectedCustomer) {
+      setPanelVersion((v) => v + 1)
+      setKeepFocus(true)
+    }
+    if (action === 'complete' && updated.customerId && updated.treatmentRecordId) {
+      router.push(
+        hrefWith({ reservation: updated.id, customer: updated.customerId, record: updated.treatmentRecordId }),
+        { scroll: false },
+      )
+      return
+    }
     setMessage({
       id: updated.id,
       text: action === 'complete' ? '来店完了にしました。' : '来店完了を取り消しました。',
@@ -334,14 +383,39 @@ function Reservations() {
     setFocusId(updated.id)
   }
 
-  const renderCard = (res: AdminReservation, showDate = false) => (
-    <ReservationCard
+  // The current view and dates, with something else on the right
+  function hrefWith(selection: { reservation?: string | null; customer?: string; record?: string }): string {
+    const params = new URLSearchParams()
+    for (const [key, value] of Object.entries({ view: searchParams.get('view'), from, ...selection })) {
+      if (value) params.set(key, value)
+    }
+    const query = params.toString()
+    return query ? `${pathname}?${query}` : pathname
+  }
+
+  function handleCustomerSaved(customer: CustomerInfo) {
+    setShown(
+      (prev) =>
+        prev && {
+          ...prev,
+          reservations: prev.reservations.map((r) =>
+            r.customerId === customer.id
+              ? { ...r, nameKana: customer.nameKana, phone: customer.phone ?? r.phone }
+              : r,
+          ),
+        },
+    )
+  }
+
+  const renderRow = (res: AdminReservation, showDate = false) => (
+    <ReservationRow
       key={res.id}
       res={res}
-      slug={slug}
       showDate={showDate}
       message={message?.id === res.id ? message.text : ''}
       problem={problems[res.id]}
+      isSelected={!!selectedCustomer && res.id === selectedReservation}
+      customerHref={res.customerId && hrefWith({ reservation: res.id, customer: res.customerId })}
       onAction={(action) => openConfirm(res, action)}
       onReload={async () => {
         await load()
@@ -351,47 +425,82 @@ function Reservations() {
   )
 
   return (
-    <>
-      <h2 className="text-xl font-semibold text-gray-800">予約</h2>
+    // Below lg only one column is visible. The list is hidden, not removed, so that it
+    // does not load again.
+    <div className="lg:flex lg:gap-6">
+      <div className={`min-w-0 lg:w-88 lg:shrink-0 ${selectedCustomer ? 'max-lg:hidden' : ''}`}>
+        <h2 className="text-xl font-semibold text-gray-800">予約</h2>
 
-      <nav aria-label="予約の表示" className="flex gap-2 mb-4 border-b border-gray-200">
-        <Tab href={pathname} current={!isRecent}>
-          日付ごと
-        </Tab>
-        <Tab href={`${pathname}?view=recent`} current={isRecent}>
-          新着
-        </Tab>
-      </nav>
+        <nav aria-label="予約の表示" className="flex gap-2 mb-4 border-b border-gray-200">
+          <Tab href={pathname} current={!isRecent}>
+            日付ごと
+          </Tab>
+          <Tab href={`${pathname}?view=recent`} current={isRecent}>
+            新着
+          </Tab>
+        </nav>
 
-      {/* Always present, so that screen readers notice the new text */}
-      <div role="status" className="sr-only">
-        {message?.text}
+        {/* Always present, so that screen readers notice the new text */}
+        <div role="status" className="sr-only">
+          {message?.text}
+        </div>
+
+        {loading && !shown && <ListSkeleton />}
+
+        {!loading && loadFailed && (
+          <div className="space-y-2">
+            <p className="text-sm text-gray-700">予約を取得できませんでした。</p>
+            <SecondaryButton type="button" onClick={load}>
+              もう一度試す
+            </SecondaryButton>
+          </div>
+        )}
+
+        {shown && !(loadFailed && !loading) && (
+          // inert: nothing can be pressed while the next list is loading
+          <div inert={loading} className={loading ? 'opacity-50' : undefined}>
+            {shown.from === undefined ? (
+              shown.reservations.length === 0 ? (
+                <p className="text-sm text-gray-500">WEB予約はまだありません。</p>
+              ) : (
+                <ul className={LIST}>{shown.reservations.map((res) => renderRow(res, true))}</ul>
+              )
+            ) : (
+              <Week from={shown.from} today={shown.today} reservations={shown.reservations} renderRow={renderRow} />
+            )}
+          </div>
+        )}
       </div>
 
-      {loading && !shown && <p className="text-sm text-gray-500">読み込み中...</p>}
-
-      {!loading && loadFailed && (
-        <div className="space-y-2">
-          <p className="text-sm text-gray-700">予約を取得できませんでした。</p>
-          <SecondaryButton type="button" onClick={load}>
-            もう一度試す
-          </SecondaryButton>
-        </div>
-      )}
-
-      {shown && !(loadFailed && !loading) && (
-        // inert: nothing can be pressed while the next list is loading
-        <div inert={loading} className={loading ? 'opacity-50' : undefined}>
-          {shown.from === undefined ? (
-            shown.reservations.length === 0 ? (
-              <p className="text-sm text-gray-500">WEB予約はまだありません。</p>
-            ) : (
-              <ul className="space-y-3">{shown.reservations.map((res) => renderCard(res, true))}</ul>
+      {selectedCustomer ? (
+        <CustomerPanel
+          key={`${selectedCustomer}-${panelVersion}`}
+          isBesideList
+          slug={slug}
+          customerId={selectedCustomer}
+          backLink={
+            <Link
+              href={hrefWith({})}
+              scroll={false}
+              className="min-h-[44px] inline-flex items-center text-sm text-blue-600 hover:text-blue-800 underline lg:hidden"
+            >
+              予約の一覧へ
+            </Link>
+          }
+          customerHref={(id) => hrefWith({ reservation: selectedReservation, customer: id })}
+          focusName={!keepFocus}
+          newRecordId={selectedRecord}
+          onRecordOpened={() =>
+            window.history.replaceState(
+              null,
+              '',
+              hrefWith({ reservation: selectedReservation, customer: selectedCustomer }),
             )
-          ) : (
-            <Week from={shown.from} today={shown.today} reservations={shown.reservations} renderCard={renderCard} />
-          )}
-        </div>
+          }
+          onCustomerSaved={handleCustomerSaved}
+        />
+      ) : (
+        <p className="hidden lg:block text-sm text-gray-500">予約を選んでください。</p>
       )}
 
       {confirming && (
@@ -402,7 +511,30 @@ function Reservations() {
           onClose={() => setConfirming(null)}
         />
       )}
-    </>
+    </div>
+  )
+}
+
+// The same shape as a week without reservations
+function ListSkeleton() {
+  return (
+    <div role="status">
+      <span className="sr-only">読み込み中...</span>
+      <div className="flex flex-wrap items-center gap-2 mb-4">
+        <Skeleton className="h-11 w-17" />
+        <Skeleton className="h-11 w-20" />
+        <Skeleton className="h-11 w-17" />
+        <Skeleton className="h-5 w-48" />
+      </div>
+      <div className="space-y-6">
+        {DAYS.map((n) => (
+          <div key={n}>
+            <Skeleton className="mb-2 h-5 w-28" />
+            <Skeleton className="h-5 w-40" />
+          </div>
+        ))}
+      </div>
+    </div>
   )
 }
 
@@ -422,10 +554,10 @@ type WeekProps = {
   from: string
   today: string
   reservations: AdminReservation[]
-  renderCard: (res: AdminReservation) => React.ReactNode
+  renderRow: (res: AdminReservation) => React.ReactNode
 }
 
-function Week({ from, today, reservations, renderCard }: WeekProps) {
+function Week({ from, today, reservations, renderRow }: WeekProps) {
   const pathname = usePathname()
   const href = (first: string) => (first === today ? pathname : `${pathname}?from=${first}`)
   const linkClass =
@@ -465,7 +597,7 @@ function Week({ from, today, reservations, renderCard }: WeekProps) {
               {items.length === 0 ? (
                 <p className="text-sm text-gray-500">予約はありません。</p>
               ) : (
-                <ul className="space-y-2">{items.map((res) => renderCard(res))}</ul>
+                <ul className={LIST}>{items.map((res) => renderRow(res))}</ul>
               )}
             </section>
           )
@@ -477,7 +609,7 @@ function Week({ from, today, reservations, renderCard }: WeekProps) {
 
 export default function ReservationsPage() {
   return (
-    <Suspense fallback={<p className="text-sm text-gray-500">読み込み中...</p>}>
+    <Suspense>
       <Reservations />
     </Suspense>
   )
