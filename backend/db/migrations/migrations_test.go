@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	_ "github.com/lib/pq"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,6 +36,87 @@ func resetSchema(t *testing.T, db *sql.DB) {
 	t.Helper()
 	_, err := db.Exec(`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`)
 	require.NoError(t, err)
+}
+
+// 000013 turns the setting on for existing and new shops. Down only restores the default.
+func TestMigration_EnableStaffSelection(t *testing.T) {
+	db := openMigrationTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { resetSchema(t, db) })
+	resetSchema(t, db)
+
+	upFiles, err := filepath.Glob("*.up.sql")
+	require.NoError(t, err)
+	sort.Strings(upFiles)
+
+	// Apply all migrations before 000013.
+	for _, f := range upFiles {
+		if strings.HasPrefix(f, "000013") {
+			break
+		}
+		content, err := os.ReadFile(f)
+		require.NoError(t, err, "read %s", f)
+		_, err = db.Exec(string(content))
+		require.NoError(t, err, "apply %s", f)
+	}
+
+	// Insert a pre-existing tenant with booking settings (default is false before 000013).
+	var tenantID string
+	require.NoError(t, db.QueryRow(
+		`INSERT INTO tenants (slug, name) VALUES ('migrate-test', 'Migrate Test') RETURNING id`,
+	).Scan(&tenantID))
+	_, err = db.Exec(`INSERT INTO tenant_booking_settings (tenant_id) VALUES ($1)`, tenantID)
+	require.NoError(t, err)
+
+	// Apply 000013 up.
+	up13, err := os.ReadFile("000013_enable_staff_selection.up.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(up13))
+	require.NoError(t, err)
+
+	// Existing row must now be true.
+	var existingVal bool
+	require.NoError(t, db.QueryRow(
+		`SELECT is_staff_selection_enabled FROM tenant_booking_settings WHERE tenant_id = $1`, tenantID,
+	).Scan(&existingVal))
+	assert.True(t, existingVal, "existing row should be true after up migration")
+
+	// New row also gets true as default.
+	var tenant2ID string
+	require.NoError(t, db.QueryRow(
+		`INSERT INTO tenants (slug, name) VALUES ('migrate-test-2', 'Migrate Test 2') RETURNING id`,
+	).Scan(&tenant2ID))
+	_, err = db.Exec(`INSERT INTO tenant_booking_settings (tenant_id) VALUES ($1)`, tenant2ID)
+	require.NoError(t, err)
+	var newDefault bool
+	require.NoError(t, db.QueryRow(
+		`SELECT is_staff_selection_enabled FROM tenant_booking_settings WHERE tenant_id = $1`, tenant2ID,
+	).Scan(&newDefault))
+	assert.True(t, newDefault, "new row default should be true after up migration")
+
+	// Apply 000013 down.
+	down13, err := os.ReadFile("000013_enable_staff_selection.down.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(down13))
+	require.NoError(t, err)
+
+	// New row gets false as default after down.
+	var tenant3ID string
+	require.NoError(t, db.QueryRow(
+		`INSERT INTO tenants (slug, name) VALUES ('migrate-test-3', 'Migrate Test 3') RETURNING id`,
+	).Scan(&tenant3ID))
+	_, err = db.Exec(`INSERT INTO tenant_booking_settings (tenant_id) VALUES ($1)`, tenant3ID)
+	require.NoError(t, err)
+	var afterDown bool
+	require.NoError(t, db.QueryRow(
+		`SELECT is_staff_selection_enabled FROM tenant_booking_settings WHERE tenant_id = $1`, tenant3ID,
+	).Scan(&afterDown))
+	assert.False(t, afterDown, "new row default should be false after down migration")
+
+	require.NoError(t, db.QueryRow(
+		`SELECT is_staff_selection_enabled FROM tenant_booking_settings WHERE tenant_id = $1`, tenantID,
+	).Scan(&existingVal))
+	assert.True(t, existingVal, "down migration must not change rows")
 }
 
 func TestMigrationsUpDown(t *testing.T) {

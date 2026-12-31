@@ -25,6 +25,7 @@ var ErrInvalidStatus = errors.New("invalid status")
 var ErrStaffNotFound = errors.New("staff not found")
 var ErrMenuNotFound = errors.New("menu not found")
 var ErrCustomerExists = errors.New("customer exists")
+var ErrStaffUnavailable = errors.New("staff unavailable")
 
 // sqlQuerier abstracts *sql.DB and *sql.Tx so SQL helpers can be shared.
 type sqlQuerier interface {
@@ -38,6 +39,7 @@ type PublicRepository interface {
 	GetMenusForAvailability(ctx context.Context, tenantID string, menuIDs []string) ([]model.MenuAvail, error)
 	GetActiveStaffIDs(ctx context.Context, tenantID string) ([]string, error)
 	GetReservationsInWindow(ctx context.Context, tenantID string, from, to time.Time) ([]model.ReservationBusy, error)
+	CheckNominatedStaff(ctx context.Context, tenantID string, isEnabled bool, staffID string) error
 	CreateReservation(ctx context.Context, input model.CreateReservationInput, now func() time.Time) (model.ReservationInfo, bool, error)
 }
 
@@ -155,11 +157,14 @@ func (r *postgresPublicRepository) GetPublicTenant(ctx context.Context, slug str
 
 	var openTime, closeTime string
 	var closedWeekdays pq.Int64Array
+	var isStaffSelectionEnabled bool
+	var maxActive int
 	err = r.db.QueryRowContext(ctx, `
-		SELECT to_char(open_time, 'HH24:MI'), to_char(close_time, 'HH24:MI'), closed_weekdays
+		SELECT to_char(open_time, 'HH24:MI'), to_char(close_time, 'HH24:MI'), closed_weekdays,
+		       is_staff_selection_enabled, max_active_reservations
 		FROM tenant_booking_settings
 		WHERE tenant_id = $1
-	`, tenantID).Scan(&openTime, &closeTime, &closedWeekdays)
+	`, tenantID).Scan(&openTime, &closeTime, &closedWeekdays, &isStaffSelectionEnabled, &maxActive)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -193,9 +198,11 @@ func (r *postgresPublicRepository) GetPublicTenant(ctx context.Context, slug str
 			Mood:         mood,
 		},
 		Booking: model.PublicBookingInfo{
-			OpenTime:       openTime,
-			CloseTime:      closeTime,
-			ClosedWeekdays: cwInts,
+			OpenTime:                openTime,
+			CloseTime:               closeTime,
+			ClosedWeekdays:          cwInts,
+			IsStaffSelectionEnabled: isStaffSelectionEnabled && len(staff) >= 2,
+			MaxActiveReservations:   maxActive,
 		},
 		Staff: staff,
 		Menus: menus,
@@ -257,11 +264,12 @@ func (r *postgresPublicRepository) GetAvailabilitySettings(ctx context.Context, 
 			EXTRACT(EPOCH FROM bs.open_time)::int / 60,
 			EXTRACT(EPOCH FROM bs.close_time)::int / 60,
 			bs.closed_weekdays,
-			bs.web_cutoff_hours
+			bs.web_cutoff_hours,
+			bs.is_staff_selection_enabled
 		FROM tenants t
 		JOIN tenant_booking_settings bs ON bs.tenant_id = t.id
 		WHERE t.slug = $1 AND t.deleted_at IS NULL
-	`, slug).Scan(&s.TenantID, &s.OpenMinutes, &s.CloseMinutes, &cw, &s.CutoffHours)
+	`, slug).Scan(&s.TenantID, &s.OpenMinutes, &s.CloseMinutes, &cw, &s.CutoffHours, &s.IsStaffSelectionEnabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -273,6 +281,32 @@ func (r *postgresPublicRepository) GetAvailabilitySettings(ctx context.Context, 
 		s.ClosedWeekdays[i] = int(v)
 	}
 	return &s, nil
+}
+
+func (r *postgresPublicRepository) CheckNominatedStaff(ctx context.Context, tenantID string, isEnabled bool, staffID string) error {
+	return checkNominatedStaff(ctx, r.db, tenantID, isEnabled, staffID)
+}
+
+// checkNominatedStaff returns ErrStaffUnavailable unless the shop lets customers choose
+// and this person is active there. isEnabled is the setting read by the caller.
+func checkNominatedStaff(ctx context.Context, q sqlQuerier, tenantID string, isEnabled bool, staffID string) error {
+	if !isEnabled {
+		return ErrStaffUnavailable
+	}
+	var exists bool
+	err := q.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM staff
+			WHERE tenant_id = $1 AND id = $2 AND is_active = true AND deleted_at IS NULL
+		)
+	`, tenantID, staffID).Scan(&exists)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return ErrStaffUnavailable
+	}
+	return nil
 }
 
 func (r *postgresPublicRepository) GetMenusForAvailability(ctx context.Context, tenantID string, menuIDs []string) ([]model.MenuAvail, error) {
@@ -331,17 +365,19 @@ func (r *postgresPublicRepository) createReservation(ctx context.Context, input 
 	// Step 2: lock booking settings
 	var openMin, closeMin, cutoffHours, maxActive int
 	var cwArr pq.Int64Array
+	var isStaffSelectionEnabled bool
 	err = tx.QueryRowContext(ctx, `
 		SELECT
 			EXTRACT(EPOCH FROM open_time)::int / 60,
 			EXTRACT(EPOCH FROM close_time)::int / 60,
 			closed_weekdays,
 			web_cutoff_hours,
-			max_active_reservations
+			max_active_reservations,
+			is_staff_selection_enabled
 		FROM tenant_booking_settings
 		WHERE tenant_id = $1
 		FOR UPDATE
-	`, input.TenantID).Scan(&openMin, &closeMin, &cwArr, &cutoffHours, &maxActive)
+	`, input.TenantID).Scan(&openMin, &closeMin, &cwArr, &cutoffHours, &maxActive, &isStaffSelectionEnabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.ReservationInfo{}, false, ErrNotFound
 	}
@@ -385,12 +421,20 @@ func (r *postgresPublicRepository) createReservation(ctx context.Context, input 
 		return model.ReservationInfo{}, false, ErrMenuChanged
 	}
 
-	// Step 6: check slot availability
-	endAt := input.StartAt.Add(time.Duration(totalMinutes) * time.Minute)
-	staffIDs, err := queryActiveStaffIDs(ctx, tx, input.TenantID)
+	// Step 6: the nominated staff member only, or everyone active in created_at, id order
+	isNominated := input.NominatedStaffID != ""
+	staffIDs := []string{input.NominatedStaffID}
+	if isNominated {
+		err = checkNominatedStaff(ctx, tx, input.TenantID, isStaffSelectionEnabled, input.NominatedStaffID)
+	} else {
+		staffIDs, err = queryActiveStaffIDs(ctx, tx, input.TenantID)
+	}
 	if err != nil {
 		return model.ReservationInfo{}, false, err
 	}
+
+	// Step 7: check slot availability
+	endAt := input.StartAt.Add(time.Duration(totalMinutes) * time.Minute)
 	resvs, err := queryReservationsInWindow(ctx, tx, input.TenantID, input.StartAt, endAt)
 	if err != nil {
 		return model.ReservationInfo{}, false, err
@@ -411,13 +455,13 @@ func (r *postgresPublicRepository) createReservation(ctx context.Context, input 
 		return model.ReservationInfo{}, false, ErrPhoneOnly
 	}
 
-	// Step 7: find or create customer
+	// Step 8: find or create customer
 	customerID, err := findOrCreateCustomer(ctx, tx, input.TenantID, input.Phone, input.NameKana, input.Email)
 	if err != nil {
 		return model.ReservationInfo{}, false, err
 	}
 
-	// Step 8: count future reservations
+	// Step 9: count future reservations
 	var activeCount int
 	err = tx.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM reservations
@@ -432,13 +476,13 @@ func (r *postgresPublicRepository) createReservation(ctx context.Context, input 
 		return model.ReservationInfo{}, false, ErrLimitReached
 	}
 
-	// Step 9: pick first available staff (staffIDs is in created_at, id order)
+	// Step 10: pick the first free staff member
 	staffID, ok := booking.FirstFreeStaff(params, staffIDs, input.StartAt)
 	if !ok {
 		return model.ReservationInfo{}, false, ErrSlotUnavailable
 	}
 
-	// Step 10: insert reservation
+	// Step 11: insert reservation
 	var reservationID string
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO reservations (
@@ -446,9 +490,9 @@ func (r *postgresPublicRepository) createReservation(ctx context.Context, input 
 			is_nominated, start_at, end_at, total_price,
 			guest_name_kana, guest_phone, guest_email,
 			contact_method, visit_type, request_note, idempotency_key
-		) VALUES ($1,$2,$3,'booking','web','confirmed',false,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		) VALUES ($1,$2,$3,'booking','web','confirmed',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 		RETURNING id
-	`, input.TenantID, customerID, staffID,
+	`, input.TenantID, customerID, staffID, isNominated,
 		input.StartAt, endAt, totalPrice,
 		input.NameKana, input.Phone, input.Email,
 		input.ContactMethod, input.VisitType, input.RequestNote, input.IdempotencyKey,
@@ -457,7 +501,7 @@ func (r *postgresPublicRepository) createReservation(ctx context.Context, input 
 		return model.ReservationInfo{}, false, err
 	}
 
-	// Step 11: insert reservation items in selection order using clock_timestamp()
+	// Step 12: insert reservation items in selection order using clock_timestamp()
 	for _, m := range orderedMenus {
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO reservation_items (tenant_id, reservation_id, menu_id, menu_name, price, duration_minutes, created_at)
@@ -478,7 +522,7 @@ func (r *postgresPublicRepository) createReservation(ctx context.Context, input 
 		return model.ReservationInfo{}, false, errors.New("saved reservation not found")
 	}
 
-	// Step 12: commit
+	// Step 13: commit
 	if err := tx.Commit(); err != nil {
 		return model.ReservationInfo{}, false, err
 	}
@@ -493,12 +537,13 @@ func findReservationByIdemKey(ctx context.Context, q sqlQuerier, tenantID, idemK
 	var reservationID, staffName string
 	var startAt, endAt time.Time
 	var totalPrice int
+	var isNominated bool
 	err := q.QueryRowContext(ctx, `
-		SELECT r.id, s.name, r.start_at, r.end_at, r.total_price
+		SELECT r.id, s.name, r.start_at, r.end_at, r.total_price, r.is_nominated
 		FROM reservations r
 		JOIN staff s ON s.tenant_id = r.tenant_id AND s.id = r.staff_id
 		WHERE r.tenant_id = $1 AND r.idempotency_key = $2
-	`, tenantID, idemKey).Scan(&reservationID, &staffName, &startAt, &endAt, &totalPrice)
+	`, tenantID, idemKey).Scan(&reservationID, &staffName, &startAt, &endAt, &totalPrice, &isNominated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -519,6 +564,7 @@ func findReservationByIdemKey(ctx context.Context, q sqlQuerier, tenantID, idemK
 		StartTime:    startJST.Format("15:04"),
 		EndTime:      endJST.Format("15:04"),
 		StaffName:    staffName,
+		IsNominated:  isNominated,
 		Menus:        items,
 		TotalMinutes: totalMinutes,
 		TotalPrice:   totalPrice,

@@ -3,11 +3,12 @@ package model
 import "time"
 
 type AvailabilitySettings struct {
-	TenantID       string
-	OpenMinutes    int
-	CloseMinutes   int
-	ClosedWeekdays []int
-	CutoffHours    int
+	TenantID                string
+	OpenMinutes             int
+	CloseMinutes            int
+	ClosedWeekdays          []int
+	CutoffHours             int
+	IsStaffSelectionEnabled bool
 }
 
 type MenuAvail struct {
@@ -81,9 +82,11 @@ type PublicSiteInfo struct {
 }
 
 type PublicBookingInfo struct {
-	OpenTime       string `json:"openTime"`
-	CloseTime      string `json:"closeTime"`
-	ClosedWeekdays []int  `json:"closedWeekdays"`
+	OpenTime                string `json:"openTime"`
+	CloseTime               string `json:"closeTime"`
+	ClosedWeekdays          []int  `json:"closedWeekdays"`
+	IsStaffSelectionEnabled bool   `json:"isStaffSelectionEnabled"`
+	MaxActiveReservations   int    `json:"maxActiveReservations"`
 }
 
 type PublicStaff struct {
@@ -110,18 +113,19 @@ type MenuRow struct {
 
 // CreateReservationInput carries all validated inputs for reservation creation.
 type CreateReservationInput struct {
-	TenantID       string
-	MenuIDs        []string
-	StartAt        time.Time
-	TotalMinutes   int    // from client, comparison only
-	TotalPrice     int    // from client, comparison only
-	NameKana       string // "セイ メイ" combined
-	Phone          string // normalized digits only
-	Email          string
-	ContactMethod  string
-	VisitType      string
-	RequestNote    *string
-	IdempotencyKey string
+	TenantID         string
+	MenuIDs          []string
+	StartAt          time.Time
+	TotalMinutes     int    // from client, comparison only
+	TotalPrice       int    // from client, comparison only
+	NameKana         string // "セイ メイ" combined
+	Phone            string // normalized digits only
+	Email            string
+	ContactMethod    string
+	VisitType        string
+	RequestNote      *string
+	IdempotencyKey   string
+	NominatedStaffID string // empty means no nomination
 }
 
 // AdminMenu is returned by the admin menu API.
@@ -188,6 +192,7 @@ type ReservationInfo struct {
 	StartTime    string            `json:"startTime"`
 	EndTime      string            `json:"endTime"`
 	StaffName    string            `json:"staffName"`
+	IsNominated  bool              `json:"isNominated"`
 	Menus        []ReservationItem `json:"menus"`
 	TotalMinutes int               `json:"totalMinutes"`
 	TotalPrice   int               `json:"totalPrice"`

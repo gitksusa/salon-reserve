@@ -508,6 +508,95 @@ func TestAvailability_FromDefault(t *testing.T) {
 	})
 }
 
+func TestAvailability_Nominated(t *testing.T) {
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { cleanSchema(t, db) })
+	cleanSchema(t, db)
+	applySchema(t, db)
+
+	tenantID := setupAvailTenant(t, db, "nominate", "指名")
+	hanakoID := insertStaffOrdered(t, db, tenantID, "花子", 0)
+	yokoID := insertStaffOrdered(t, db, tenantID, "葉子", 1)
+	menuID := insertMenuRow(t, db, tenantID, "60分", 5500, 60)
+	start := time.Date(2027, 1, 8, 10, 0, 0, 0, availJST)
+	insertBlockReservation(t, db, tenantID, hanakoID, start, start.Add(time.Hour))
+	r := newAvailRouter(db, fixedAvailNow)
+
+	// table returns the status of every slot by "date time".
+	table := func(query string) map[string]string {
+		t.Helper()
+		w := doAvailGet(t, r, "nominate", "?menuId="+menuID+query)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var body struct {
+			Days []struct {
+				Date  string `json:"date"`
+				Slots []struct {
+					Time   string `json:"time"`
+					Status string `json:"status"`
+				} `json:"slots"`
+			} `json:"days"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		slots := map[string]string{}
+		for _, d := range body.Days {
+			for _, s := range d.Slots {
+				slots[d.Date+" "+s.Time] = s.Status
+			}
+		}
+		return slots
+	}
+
+	anyone, hanako, yoko := table(""), table("&staffId="+strings.ToUpper(hanakoID)), table("&staffId="+yokoID)
+	require.Equal(t, "phone", anyone["2027-01-07 12:00"])
+	require.Equal(t, "closed", anyone["2027-01-10 12:00"])
+	for slot, status := range anyone {
+		wantHanako, wantYoko := status, status
+		if status == "few" {
+			wantHanako, wantYoko = "full", "available"
+		}
+		assert.Equal(t, wantHanako, hanako[slot], slot)
+		assert.Equal(t, wantYoko, yoko[slot], slot)
+	}
+	assert.Equal(t, "few", anyone["2027-01-08 10:00"])
+	assert.Equal(t, "available", anyone["2027-01-08 11:00"])
+	assert.Equal(t, anyone, table("&staffId="))
+}
+
+func TestAvailability_NominatedErrors(t *testing.T) {
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { cleanSchema(t, db) })
+	cleanSchema(t, db)
+	applySchema(t, db)
+
+	tenantID := setupAvailTenant(t, db, "nominate", "指名")
+	otherTenantID := setupAvailTenant(t, db, "other", "他店")
+	staffID := insertActiveStaff(t, db, tenantID, "花子")
+	menuID := insertMenuRow(t, db, tenantID, "60分", 5500, 60)
+	r := newAvailRouter(db, fixedAvailNow)
+	check := func(query string, status int, message string) {
+		t.Helper()
+		w := doAvailGet(t, r, "nominate", query)
+		assert.Equal(t, status, w.Code, query)
+		assert.JSONEq(t, `{"error":"`+message+`"}`, w.Body.String(), query)
+	}
+	menu, unknown := "?menuId="+menuID, "00000000-0000-0000-0000-000000000099"
+
+	for _, id := range unavailableStaff(t, db, tenantID, otherTenantID) {
+		check(menu+"&staffId="+id, http.StatusConflict, "staff unavailable")
+	}
+	for _, q := range []string{"&staffId=x", "&staffId=x;y", "&staffId=%ZZ", "&staffId=" + staffID + ";", "&staffId=" + staffID + "&staffId=" + staffID, "&staffId=&staffId=" + staffID} {
+		check(menu+q, http.StatusBadRequest, "invalid request")
+	}
+	// when both apply, the invalid request is reported
+	check("?menuId="+unknown+"&staffId="+unknown, http.StatusBadRequest, "invalid request")
+
+	_, err := db.Exec(`UPDATE tenant_booking_settings SET is_staff_selection_enabled = false WHERE tenant_id = $1`, tenantID)
+	require.NoError(t, err)
+	check(menu+"&staffId="+staffID, http.StatusConflict, "staff unavailable")
+}
+
 // DB constraint test: same staff overlapping reservations are rejected (23P01)
 func TestReservationExclusionConstraint(t *testing.T) {
 	db := openTestDB(t)

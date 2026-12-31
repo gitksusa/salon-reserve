@@ -63,7 +63,7 @@ var baseShops = []shopSeed{
 		tenantSlug:              "sample-nail",
 		templateType:            "trust",
 		mood:                    "russet",
-		isStaffSelectionEnabled: false,
+		isStaffSelectionEnabled: true,
 		maxActiveReservations:   1,
 		staff: []staffSeed{
 			{name: "サンプル 花子", profile: sp("シンプルで長持ちするネイルが得意です。")},
@@ -92,7 +92,7 @@ var extraShop = shopSeed{
 	tenantSlug:              "salon-b",
 	templateType:            "trust",
 	mood:                    "dark",
-	isStaffSelectionEnabled: false,
+	isStaffSelectionEnabled: true,
 	maxActiveReservations:   2,
 	staff: []staffSeed{
 		{name: "サンプル 太郎", profile: sp("丁寧な施術を心がけています。")},

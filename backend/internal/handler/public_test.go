@@ -85,9 +85,11 @@ func TestPublicGetTenant_Full(t *testing.T) {
 			Mood         *string `json:"mood"`
 		} `json:"site"`
 		Booking struct {
-			OpenTime       string `json:"openTime"`
-			CloseTime      string `json:"closeTime"`
-			ClosedWeekdays []int  `json:"closedWeekdays"`
+			OpenTime                string `json:"openTime"`
+			CloseTime               string `json:"closeTime"`
+			ClosedWeekdays          []int  `json:"closedWeekdays"`
+			IsStaffSelectionEnabled bool   `json:"isStaffSelectionEnabled"`
+			MaxActiveReservations   int    `json:"maxActiveReservations"`
 		} `json:"booking"`
 		Staff []struct {
 			ID      string  `json:"id"`
@@ -120,6 +122,8 @@ func TestPublicGetTenant_Full(t *testing.T) {
 	assert.Equal(t, "10:00", resp.Booking.OpenTime)
 	assert.Equal(t, "19:00", resp.Booking.CloseTime)
 	assert.Equal(t, []int{0}, resp.Booking.ClosedWeekdays)
+	assert.False(t, resp.Booking.IsStaffSelectionEnabled) // only 1 active staff
+	assert.Equal(t, 2, resp.Booking.MaxActiveReservations)
 
 	require.Len(t, resp.Staff, 1)
 	assert.Equal(t, "テスト 花子", resp.Staff[0].Name)
@@ -338,4 +342,91 @@ func TestPublicGetTenant_EmptyArrays(t *testing.T) {
 	body := w.Body.String()
 	assert.Contains(t, body, `"staff":[]`)
 	assert.Contains(t, body, `"menus":[]`)
+}
+
+// TestPublicGetTenant_IsStaffSelectionEnabled verifies the isStaffSelectionEnabled and
+// maxActiveReservations fields in the booking section.
+func TestPublicGetTenant_IsStaffSelectionEnabled(t *testing.T) {
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { cleanSchema(t, db) })
+	cleanSchema(t, db)
+	applySchema(t, db)
+
+	setup := func(slug, name string) string {
+		t.Helper()
+		tenantID := insertTenant(t, db, slug, name)
+		_, err := db.Exec(`INSERT INTO tenant_site_settings (tenant_id, template_type) VALUES ($1, 'trust')`, tenantID)
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO tenant_booking_settings (tenant_id) VALUES ($1)`, tenantID)
+		require.NoError(t, err)
+		return tenantID
+	}
+	addStaff := func(tenantID, name string, active bool) {
+		t.Helper()
+		_, err := db.Exec(
+			`INSERT INTO staff (tenant_id, name, is_active, created_at) VALUES ($1, $2, $3, clock_timestamp())`,
+			tenantID, name, active,
+		)
+		require.NoError(t, err)
+	}
+	getBooking := func(slug string) struct {
+		IsStaffSelectionEnabled bool `json:"isStaffSelectionEnabled"`
+		MaxActiveReservations   int  `json:"maxActiveReservations"`
+	} {
+		t.Helper()
+		publicRepo := repository.NewPublicRepository(db)
+		publicH := handler.NewPublicHandler(publicRepo, time.Now)
+		gin.SetMode(gin.TestMode)
+		r := gin.New()
+		r.GET("/api/public/tenants/:slug", publicH.GetTenant)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/public/tenants/"+slug, nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Contains(t, w.Body.String(), `"isStaffSelectionEnabled":`)
+		var resp struct {
+			Booking struct {
+				IsStaffSelectionEnabled bool `json:"isStaffSelectionEnabled"`
+				MaxActiveReservations   int  `json:"maxActiveReservations"`
+			} `json:"booking"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		return resp.Booking
+	}
+
+	// setting on + 2 active staff → true
+	tenantA := setup("sse-a", "テストA")
+	addStaff(tenantA, "スタッフ1", true)
+	addStaff(tenantA, "スタッフ2", true)
+	bA := getBooking("sse-a")
+	assert.True(t, bA.IsStaffSelectionEnabled)
+
+	// setting on + 1 active staff → false
+	tenantB := setup("sse-b", "テストB")
+	addStaff(tenantB, "スタッフ1", true)
+	bB := getBooking("sse-b")
+	assert.False(t, bB.IsStaffSelectionEnabled)
+
+	// setting on + 2 staff, 1 inactive → false
+	tenantC := setup("sse-c", "テストC")
+	addStaff(tenantC, "有効", true)
+	addStaff(tenantC, "停止", false)
+	bC := getBooking("sse-c")
+	assert.False(t, bC.IsStaffSelectionEnabled)
+
+	// setting off + 2 active staff → false
+	tenantD := setup("sse-d", "テストD")
+	addStaff(tenantD, "スタッフ1", true)
+	addStaff(tenantD, "スタッフ2", true)
+	_, err := db.Exec(`UPDATE tenant_booking_settings SET is_staff_selection_enabled = false WHERE tenant_id = $1`, tenantD)
+	require.NoError(t, err)
+	bD := getBooking("sse-d")
+	assert.False(t, bD.IsStaffSelectionEnabled)
+
+	// maxActiveReservations = setting value
+	tenantE := setup("sse-e", "テストE")
+	_, err = db.Exec(`UPDATE tenant_booking_settings SET max_active_reservations = 5 WHERE tenant_id = $1`, tenantE)
+	require.NoError(t, err)
+	bE := getBooking("sse-e")
+	assert.Equal(t, 5, bE.MaxActiveReservations)
 }
