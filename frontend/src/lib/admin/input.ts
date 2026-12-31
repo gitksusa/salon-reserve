@@ -10,3 +10,7 @@ export function normalizeNumeric(s: string): string {
 export function isIntegerBetween(s: string, min: number, max: number): boolean {
   return /^[0-9]+$/.test(s) && Number(s) >= min && Number(s) <= max
 }
+
+// Pasted text can hold control characters that the API does not accept
+export const sanitizeText = (s: string) => s.replace(/[^\P{Cc}\n\t]/gu, ' ').trim()
+export const sanitizeName = (s: string) => s.replace(/\p{Cc}/gu, ' ').trim()

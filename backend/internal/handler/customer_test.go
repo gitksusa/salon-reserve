@@ -4,9 +4,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,8 +67,34 @@ func newCustomerRouter(t *testing.T, e *adminResvEnv, now time.Time, maskContact
 		middleware.RequireTenant(repository.NewTenantRepository(e.db)))
 	admin.POST("/customers/search", cH.SearchCustomers)
 	admin.GET("/customers/:customerId", cH.GetCustomer)
+	admin.PUT("/customers/:customerId", cH.UpdateCustomer)
 	admin.PUT("/treatment-records/:recordId", trH.UpdateTreatmentRecord)
 	return r
+}
+
+func doUpdateCustomer(t *testing.T, r *gin.Engine, slug, token, customerID string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return doMenuRequest(t, r, http.MethodPut, "/api/admin/tenants/"+slug+"/customers/"+customerID, token, body)
+}
+
+type updateCustomerResp struct {
+	Customer  model.CustomerInfo        `json:"customer"`
+	SamePhone []model.CustomerSamePhone `json:"samePhone"`
+}
+
+func decodeUpdateCustomer(t *testing.T, w *httptest.ResponseRecorder) updateCustomerResp {
+	t.Helper()
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp updateCustomerResp
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	return resp
+}
+
+func customerUpdatedAt(t *testing.T, db interface{ QueryRow(string, ...any) *sql.Row }, customerID string) string {
+	t.Helper()
+	var at time.Time
+	require.NoError(t, db.QueryRow(`SELECT updated_at FROM customers WHERE id = $1`, customerID).Scan(&at))
+	return at.UTC().Format("2006-01-02T15:04:05.000000Z")
 }
 
 func doSearch(t *testing.T, r *gin.Engine, slug, token string, body map[string]any) *httptest.ResponseRecorder {
@@ -406,6 +435,574 @@ func TestCustomerGet_SamePhone(t *testing.T) {
 	require.Len(t, detail.SamePhone, 1)
 	assert.Equal(t, samePhoneID, detail.SamePhone[0].ID)
 	assert.Equal(t, "ヤマダ ハナコ", detail.SamePhone[0].NameKana)
+}
+
+// ---------- test 1: 全項目の保存とGETの一致 ----------
+
+func TestUpdateCustomer_AllFields(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	body := map[string]any{
+		"updatedAt":      customerUpdatedAt(t, e.db, e.customerID),
+		"lastNameKana":   "たなか",           // hiragana → normalized to katakana
+		"firstNameKana":  "ﾀﾛｳ",           // half-width kana → normalized
+		"name":           "田中　 太郎",        // full-width space + regular space → single space
+		"phone":          "０９０ー１２３４ー５６７８", // full-width digits
+		"email":          "taro@example.com",
+		"counselingNote": "問診内容",
+		"note":           "メモ内容",
+	}
+	resp := decodeUpdateCustomer(t, doUpdateCustomer(t, r, "shop", e.token, e.customerID, body))
+	assert.Equal(t, e.customerID, resp.Customer.ID)
+	assert.Equal(t, "タナカ タロウ", resp.Customer.NameKana)
+	require.NotNil(t, resp.Customer.Name)
+	assert.Equal(t, "田中 太郎", *resp.Customer.Name)
+	require.NotNil(t, resp.Customer.Phone)
+	assert.Equal(t, "09012345678", *resp.Customer.Phone)
+	require.NotNil(t, resp.Customer.Email)
+	assert.Equal(t, "taro@example.com", *resp.Customer.Email)
+	require.NotNil(t, resp.Customer.CounselingNote)
+	assert.Equal(t, "問診内容", *resp.Customer.CounselingNote)
+	require.NotNil(t, resp.Customer.Note)
+	assert.Equal(t, "メモ内容", *resp.Customer.Note)
+
+	var dbKana string
+	require.NoError(t, e.db.QueryRow(`SELECT name_kana FROM customers WHERE id = $1`, e.customerID).Scan(&dbKana))
+	assert.Equal(t, "タナカ タロウ", dbKana)
+
+	detail := decodeCustomer(t, doGetCustomer(t, r, "shop", e.token, e.customerID))
+	assert.Equal(t, resp.Customer, detail.Customer)
+}
+
+// ---------- test 2: phone/emailの省略・null・空と、name等の省略 ----------
+
+func TestUpdateCustomer_OptionalFields(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	origPhone := "09012345678"
+	origEmail := "taro@example.com"
+
+	base := func() map[string]any {
+		return map[string]any{
+			"updatedAt":     customerUpdatedAt(t, e.db, e.customerID),
+			"lastNameKana":  "テスト",
+			"firstNameKana": "タロウ",
+		}
+	}
+
+	// phone/email absent: not changed
+	resp := decodeUpdateCustomer(t, doUpdateCustomer(t, r, "shop", e.token, e.customerID, base()))
+	require.NotNil(t, resp.Customer.Phone)
+	assert.Equal(t, origPhone, *resp.Customer.Phone)
+	require.NotNil(t, resp.Customer.Email)
+	assert.Equal(t, origEmail, *resp.Customer.Email)
+
+	// phone/email null: not changed
+	b := base()
+	b["phone"] = nil
+	b["email"] = nil
+	resp = decodeUpdateCustomer(t, doUpdateCustomer(t, r, "shop", e.token, e.customerID, b))
+	require.NotNil(t, resp.Customer.Phone)
+	assert.Equal(t, origPhone, *resp.Customer.Phone)
+	require.NotNil(t, resp.Customer.Email)
+	assert.Equal(t, origEmail, *resp.Customer.Email)
+
+	// phone/email empty string: cleared
+	b = base()
+	b["phone"] = ""
+	b["email"] = ""
+	resp = decodeUpdateCustomer(t, doUpdateCustomer(t, r, "shop", e.token, e.customerID, b))
+	assert.Nil(t, resp.Customer.Phone)
+	assert.Nil(t, resp.Customer.Email)
+
+	// name/counselingNote/note: absent, null, empty, whitespace-only → nil
+	for _, nameVal := range []any{nil, "", "　"} {
+		b = base()
+		b["name"] = nameVal
+		b["counselingNote"] = nameVal
+		b["note"] = nameVal
+		resp = decodeUpdateCustomer(t, doUpdateCustomer(t, r, "shop", e.token, e.customerID, b))
+		assert.Nil(t, resp.Customer.Name, "name=%v", nameVal)
+		assert.Nil(t, resp.Customer.CounselingNote, "counselingNote=%v", nameVal)
+		assert.Nil(t, resp.Customer.Note, "note=%v", nameVal)
+	}
+	// name absent
+	b = base()
+	resp = decodeUpdateCustomer(t, doUpdateCustomer(t, r, "shop", e.token, e.customerID, b))
+	assert.Nil(t, resp.Customer.Name)
+}
+
+// ---------- test 3: 検証 ----------
+
+func TestUpdateCustomer_Validation(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	send := func(body map[string]any) *httptest.ResponseRecorder {
+		return doUpdateCustomer(t, r, "shop", e.token, e.customerID, body)
+	}
+	good := func(body map[string]any) {
+		w := send(body)
+		assert.Equal(t, http.StatusOK, w.Code, "expected OK: %s", w.Body)
+	}
+	bad := func(body map[string]any, fields string) {
+		w := send(body)
+		assert.Equal(t, http.StatusBadRequest, w.Code, "expected 400: %s", w.Body)
+		assert.JSONEq(t, `{"error":"invalid request","fields":`+fields+`}`, w.Body.String())
+	}
+
+	kana30 := strings.Repeat("ア", 30)
+	kana31 := strings.Repeat("ア", 31)
+	name50 := strings.Repeat("名", 50)
+	name51 := strings.Repeat("名", 51)
+
+	base := func() map[string]any {
+		return map[string]any{
+			"updatedAt":     customerUpdatedAt(t, e.db, e.customerID),
+			"lastNameKana":  "テスト",
+			"firstNameKana": "タロウ",
+		}
+	}
+
+	// lastNameKana: exactly 30 passes, 31 fails
+	b := base()
+	b["lastNameKana"] = kana30
+	good(b)
+	b = base()
+	b["lastNameKana"] = kana31
+	bad(b, `["lastNameKana"]`)
+
+	// firstNameKana: exactly 30 passes, 31 fails
+	b = base()
+	b["firstNameKana"] = kana30
+	good(b)
+	b = base()
+	b["firstNameKana"] = kana31
+	bad(b, `["firstNameKana"]`)
+
+	// name: exactly 50 passes, 51 fails
+	b = base()
+	b["name"] = name50
+	good(b)
+	b = base()
+	b["name"] = name51
+	bad(b, `["name"]`)
+
+	// phone invalid cases
+	for _, phone := range []string{"090******78", "x", "t***@example.com"} {
+		b = base()
+		b["phone"] = phone
+		bad(b, `["phone"]`)
+	}
+
+	// email invalid cases
+	for _, email := range []string{"x", "t***@example.com"} {
+		b = base()
+		b["email"] = email
+		bad(b, `["email"]`)
+	}
+
+	// name: control characters
+	b = base()
+	b["name"] = "田中\x00太郎"
+	bad(b, `["name"]`)
+
+	// counselingNote and note: exactly 2000 passes, 2001 fails
+	for _, field := range []string{"counselingNote", "note"} {
+		b = base()
+		b[field] = strings.Repeat("あ", 2000)
+		good(b)
+		b = base()
+		b[field] = strings.Repeat("あ", 2001)
+		bad(b, `["`+field+`"]`)
+	}
+
+	// wrong types
+	for _, field := range []string{"updatedAt", "lastNameKana", "firstNameKana", "name", "phone", "email", "counselingNote", "note"} {
+		b = base()
+		b[field] = 1
+		bad(b, `["`+field+`"]`)
+	}
+
+	// unknown field: fields is empty
+	bad(map[string]any{
+		"updatedAt":    customerUpdatedAt(t, e.db, e.customerID),
+		"lastNameKana": "テスト", "firstNameKana": "タロウ",
+		"unknown": "x",
+	}, `[]`)
+
+	// all wrong fields in correct order
+	w := send(map[string]any{
+		"updatedAt":      nil,
+		"lastNameKana":   kana31,
+		"firstNameKana":  kana31,
+		"name":           name51,
+		"phone":          "x",
+		"email":          "x",
+		"counselingNote": strings.Repeat("あ", 2001),
+		"note":           strings.Repeat("あ", 2001),
+	})
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.JSONEq(t, `{"error":"invalid request","fields":["updatedAt","lastNameKana","firstNameKana","name","phone","email","counselingNote","note"]}`, w.Body.String())
+}
+
+// ---------- test 4: どの項目も上限いっぱい（4バイトの文字） ----------
+
+func TestUpdateCustomer_LargestBody(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	long, name, kana := strings.Repeat("💅", 2000), strings.Repeat("💅", 50), strings.Repeat("ア", 30)
+	resp := decodeUpdateCustomer(t, doUpdateCustomer(t, r, "shop", e.token, e.customerID, map[string]any{
+		"updatedAt": customerUpdatedAt(t, e.db, e.customerID), "lastNameKana": kana, "firstNameKana": kana,
+		"name": name, "phone": "09012345678", "email": "taro@example.com", "counselingNote": long, "note": long,
+	}))
+	assert.Equal(t, kana+" "+kana, resp.Customer.NameKana)
+	assert.Equal(t, name, *resp.Customer.Name)
+	assert.Equal(t, long, *resp.Customer.CounselingNote)
+	assert.Equal(t, long, *resp.Customer.Note)
+}
+
+// ---------- test 5: 連絡先を隠すとき ----------
+
+func TestUpdateCustomer_Mask(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), true)
+
+	at := customerUpdatedAt(t, e.db, e.customerID)
+
+	// save without phone/email: DB not changed
+	body := map[string]any{
+		"updatedAt":     at,
+		"lastNameKana":  "テスト",
+		"firstNameKana": "タロウ",
+	}
+	w := doUpdateCustomer(t, r, "shop", e.token, e.customerID, body)
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.NotContains(t, w.Body.String(), "09012345678")
+	assert.NotContains(t, w.Body.String(), "taro@example.com")
+
+	// DB values unchanged
+	var dbPhone, dbEmail *string
+	require.NoError(t, e.db.QueryRow(`SELECT phone_number, email FROM customers WHERE id = $1`, e.customerID).Scan(&dbPhone, &dbEmail))
+	require.NotNil(t, dbPhone)
+	assert.Equal(t, "09012345678", *dbPhone)
+	require.NotNil(t, dbEmail)
+	assert.Equal(t, "taro@example.com", *dbEmail)
+
+	// new contacts are hidden in the response, too
+	body["updatedAt"] = customerUpdatedAt(t, e.db, e.customerID)
+	body["phone"], body["email"] = "08011112222", "hanako@example.com"
+	resp := decodeUpdateCustomer(t, doUpdateCustomer(t, r, "shop", e.token, e.customerID, body))
+	assert.Equal(t, "080******22", *resp.Customer.Phone)
+	assert.Equal(t, "h***@example.com", *resp.Customer.Email)
+	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM customers WHERE id = $1 AND phone_number = '08011112222' AND email = 'hanako@example.com'`, e.customerID))
+}
+
+// ---------- test 6: カナ+電話番号の重複 ----------
+
+func TestUpdateCustomer_CustomerExists(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	other := insertFullCustomer(t, e.db, e.tenantID, "タナカ タロウ", nil, sp("08011112222"), nil)
+	otherShop := newAdminResvShop(t, e.db, "upd6-other")
+	insertFullCustomer(t, e.db, otherShop.tenantID, "ホカ ミセ", nil, sp("08033334444"), nil)
+
+	save := func(lastKana, firstKana, phone string) *httptest.ResponseRecorder {
+		return doUpdateCustomer(t, r, "shop", e.token, e.customerID, map[string]any{
+			"updatedAt":     customerUpdatedAt(t, e.db, e.customerID),
+			"lastNameKana":  lastKana,
+			"firstNameKana": firstKana,
+			"phone":         phone,
+		})
+	}
+
+	// same kana + same phone → 409 customer exists
+	before := decodeCustomer(t, doGetCustomer(t, r, "shop", e.token, e.customerID)).Customer
+	w := save("タナカ", "タロウ", "08011112222")
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.JSONEq(t, `{"error":"customer exists"}`, w.Body.String())
+	assert.Equal(t, before, decodeCustomer(t, doGetCustomer(t, r, "shop", e.token, e.customerID)).Customer)
+
+	// the same customer in another shop → ok
+	assert.Equal(t, http.StatusOK, save("ホカ", "ミセ", "08033334444").Code)
+
+	// only kana same → ok
+	w = save("タナカ", "タロウ", "08099990000")
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	// only phone same → ok
+	w = save("テスト", "タロウ", "08011112222")
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	// other is deleted → ok
+	e.exec(t, `UPDATE customers SET deleted_at = now() WHERE id = $1`, other)
+	w = save("タナカ", "タロウ", "08011112222")
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	// phone nil → ok (no duplicate)
+	w2 := doUpdateCustomer(t, r, "shop", e.token, e.customerID, map[string]any{
+		"updatedAt":     customerUpdatedAt(t, e.db, e.customerID),
+		"lastNameKana":  "タナカ",
+		"firstNameKana": "タロウ",
+		"phone":         "",
+	})
+	assert.Equal(t, http.StatusOK, w2.Code)
+}
+
+// ---------- test 7: version conflict ----------
+
+func TestUpdateCustomer_VersionConflict(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	opened := customerUpdatedAt(t, e.db, e.customerID)
+
+	// save once
+	resp1 := decodeUpdateCustomer(t, doUpdateCustomer(t, r, "shop", e.token, e.customerID, map[string]any{
+		"updatedAt":     opened,
+		"lastNameKana":  "テスト",
+		"firstNameKana": "タロウ",
+		"note":          "first",
+	}))
+	assert.NotEqual(t, opened, resp1.Customer.UpdatedAt)
+
+	// save with old updatedAt → 409
+	w := doUpdateCustomer(t, r, "shop", e.token, e.customerID, map[string]any{
+		"updatedAt":     opened,
+		"lastNameKana":  "テスト",
+		"firstNameKana": "タロウ",
+		"note":          "second",
+	})
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.JSONEq(t, `{"error":"version conflict"}`, w.Body.String())
+
+	assert.Equal(t, resp1.Customer, decodeCustomer(t, doGetCustomer(t, r, "shop", e.token, e.customerID)).Customer)
+
+	// save with response updatedAt → ok
+	resp2 := decodeUpdateCustomer(t, doUpdateCustomer(t, r, "shop", e.token, e.customerID, map[string]any{
+		"updatedAt":     resp1.Customer.UpdatedAt,
+		"lastNameKana":  "テスト",
+		"firstNameKana": "タロウ",
+		"note":          "third",
+	}))
+	require.NotNil(t, resp2.Customer.Note)
+	assert.Equal(t, "third", *resp2.Customer.Note)
+}
+
+// ---------- test 8: samePhone が新しい番号になる ----------
+
+func TestUpdateCustomer_SamePhoneUpdates(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	newPhone := "08011112222"
+	insertFullCustomer(t, e.db, e.tenantID, "モト オナジ", nil, sp("09012345678"), nil)
+	friend := insertFullCustomer(t, e.db, e.tenantID, "フレンド サマ", nil, sp(newPhone), nil)
+
+	resp := decodeUpdateCustomer(t, doUpdateCustomer(t, r, "shop", e.token, e.customerID, map[string]any{
+		"updatedAt":     customerUpdatedAt(t, e.db, e.customerID),
+		"lastNameKana":  "テスト",
+		"firstNameKana": "タロウ",
+		"phone":         newPhone,
+	}))
+	require.Len(t, resp.SamePhone, 1)
+	assert.Equal(t, friend, resp.SamePhone[0].ID)
+	assert.Equal(t, "フレンド サマ", resp.SamePhone[0].NameKana)
+}
+
+// ---------- test 9: 予約の控え・施術記録・他顧客は変わらない ----------
+
+func TestUpdateCustomer_OtherDataUnchanged(t *testing.T) {
+	e := newAdminResvEnv(t)
+	now := func() time.Time { return jan(7, 9, 0) }
+	r := newCustomerRouter(t, e, now(), false)
+
+	recID := e.completeForRecord(t, jan(6, 10, 0), "もと")
+	e.book(t, jan(10, 10, 0))
+	otherID := insertFullCustomer(t, e.db, e.tenantID, "タナカ ハナコ", sp("田中"), sp("09012345678"), sp("hanako@example.com"))
+
+	// everything about this customer except the basic information, and the other customer
+	read := func() (model.CustomerDetail, model.CustomerInfo) {
+		mine := decodeCustomer(t, doGetCustomer(t, r, "shop", e.token, e.customerID))
+		mine.Customer, mine.SamePhone = model.CustomerInfo{}, nil
+		return mine, decodeCustomer(t, doGetCustomer(t, r, "shop", e.token, otherID)).Customer
+	}
+	mineBefore, otherBefore := read()
+	require.Len(t, mineBefore.Records, 1)
+	require.Equal(t, recID, mineBefore.Records[0].ID)
+	require.Len(t, mineBefore.Upcoming, 1)
+	otherBookingID := insertWebBooking(t, e.db, e.tenantID, e.staffID, otherID, jan(11, 10, 0), jan(11, 11, 0),
+		"タナカ ハナコ", "09012345678", "hanako@example.com", "other-customer")
+
+	decodeUpdateCustomer(t, doUpdateCustomer(t, r, "shop", e.token, e.customerID, map[string]any{
+		"updatedAt": customerUpdatedAt(t, e.db, e.customerID), "lastNameKana": "アタラシイ", "firstNameKana": "ナマエ",
+		"phone": "08011112222", "email": "new@example.com", "note": "x",
+	}))
+	mineAfter, otherAfter := read()
+	// bookings show the new name and phone number, and the email entered for them
+	mineBefore.Upcoming[0].NameKana, mineBefore.Upcoming[0].Phone = sp("アタラシイ ナマエ"), sp("08011112222")
+	assert.Equal(t, mineBefore, mineAfter)
+	assert.Equal(t, "taro@example.com", *mineAfter.Upcoming[0].Email)
+	for _, path := range []string{"", "/recent"} {
+		list := e.list(t, e.router(now(), false), path).Reservations
+		require.NotEmpty(t, list)
+		for _, res := range list {
+			want := "アタラシイ ナマエ/08011112222/taro@example.com"
+			if res.ID == otherBookingID {
+				want = "タナカ ハナコ/09012345678/hanako@example.com"
+			}
+			assert.Equal(t, want, *res.NameKana+"/"+*res.Phone+"/"+*res.Email, path)
+		}
+	}
+	assert.Equal(t, otherBefore, otherAfter)
+	// what the customer entered is kept in the database
+	assert.Equal(t, 2, e.count(t, `SELECT count(*) FROM reservations WHERE guest_name_kana = 'テスト タロウ' AND guest_phone = '09012345678' AND guest_email = 'taro@example.com'`))
+
+	// a web booking with the new name and phone number belongs to this customer
+	body := resvBody(e.menuID, "13:00", "00000000-0000-4000-8000-000000000001")
+	body["lastNameKana"], body["firstNameKana"], body["phone"] = "アタラシイ", "ナマエ", "08011112222"
+	w := doPostReserve(t, newResvRouterDB(t, e.db, now), "shop", body)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM reservations WHERE customer_id = $1 AND start_at = $2`, e.customerID, jan(8, 13, 0)))
+}
+
+// ---------- test 10: 認証エラー・不正なID ----------
+
+func TestUpdateCustomer_Auth(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+	other10 := newAdminResvShop(t, e.db, "upd10-other")
+
+	validBody := func() map[string]any {
+		return map[string]any{
+			"updatedAt":     customerUpdatedAt(t, e.db, e.customerID),
+			"lastNameKana":  "テスト",
+			"firstNameKana": "タロウ",
+		}
+	}
+
+	// no token → 401
+	assert.Equal(t, http.StatusUnauthorized, doUpdateCustomer(t, r, "shop", "", e.customerID, validBody()).Code)
+	// other tenant's token → 404
+	assert.Equal(t, http.StatusNotFound, doUpdateCustomer(t, r, "shop", other10.token, e.customerID, validBody()).Code)
+	// other tenant's customer → 404
+	assert.Equal(t, http.StatusNotFound, doUpdateCustomer(t, r, "shop", e.token, other10.customerID, validBody()).Code)
+
+	// deleted customer → 404
+	deleted := insertFullCustomer(t, e.db, e.tenantID, "サクジョ ズミ", nil, nil, nil)
+	e.exec(t, `UPDATE customers SET deleted_at = now() WHERE id = $1`, deleted)
+	assert.Equal(t, http.StatusNotFound, doUpdateCustomer(t, r, "shop", e.token, deleted, validBody()).Code)
+
+	// non-UUID → 404
+	assert.Equal(t, http.StatusNotFound, doUpdateCustomer(t, r, "shop", e.token, "not-a-uuid", validBody()).Code)
+}
+
+// ---------- test 11: DBエラーでPIIが漏れない ----------
+
+func TestUpdateCustomer_RollbackOnFailure(t *testing.T) {
+	e := newAdminResvEnv(t)
+	e.exec(t, `UPDATE customers SET name = 'テスト 氏名', counseling_note = 'ひみつの問診', note = 'ひみつのメモ' WHERE id = $1`, e.customerID)
+
+	e.exec(t, `
+		CREATE FUNCTION fail_customer_update() RETURNS trigger LANGUAGE plpgsql AS
+			$$ BEGIN RAISE EXCEPTION 'fail テスト 氏名 09012345678 taro@example.com ひみつの問診 ひみつのメモ'; END $$;
+		CREATE TRIGGER fail_customer_update BEFORE UPDATE ON customers FOR EACH ROW EXECUTE FUNCTION fail_customer_update()`)
+
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+	w := doUpdateCustomer(t, r, "shop", e.token, e.customerID, map[string]any{
+		"updatedAt":     customerUpdatedAt(t, e.db, e.customerID),
+		"lastNameKana":  "テスト",
+		"firstNameKana": "タロウ",
+	})
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.JSONEq(t, `{"error":"internal error"}`, w.Body.String())
+
+	for _, pii := range []string{"テスト 氏名", "09012345678", "taro@example.com", "ひみつの問診", "ひみつのメモ"} {
+		assert.NotContains(t, w.Body.String(), pii, "response body")
+		assert.NotContains(t, logged.String(), pii, "log")
+	}
+}
+
+// ---------- test 12: 同時更新 ----------
+
+func TestUpdateCustomer_ConcurrentUpdate(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+	opened := customerUpdatedAt(t, e.db, e.customerID)
+
+	results := make([]*httptest.ResponseRecorder, 5)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Go(func() {
+			results[i] = doUpdateCustomer(t, r, "shop", e.token, e.customerID, map[string]any{
+				"updatedAt":     opened,
+				"lastNameKana":  "テスト",
+				"firstNameKana": "タロウ",
+				"note":          string(rune('A' + i)),
+			})
+		})
+	}
+	wg.Wait()
+	assert.Equal(t, map[string]int{"200": 1, "409 version conflict": 4}, countResults(results))
+}
+
+// ---------- test 13: startTime/endTime ----------
+
+func TestUpdateCustomer_StartEndTime(t *testing.T) {
+	e := newAdminResvEnv(t)
+
+	// 8:00 JST = 23:00 UTC previous day
+	start := time.Date(2027, 1, 5, 23, 0, 0, 0, time.UTC)
+	end := time.Date(2027, 1, 6, 0, 0, 0, 0, time.UTC)
+	resvID := e.book(t, jan(5, 10, 0))
+	e.exec(t, `UPDATE reservations SET start_at = $1, end_at = $2 WHERE id = $3`, start, end, resvID)
+	r8 := e.router(jan(5, 10, 0), false)
+	res := decodeAdminResv(t, e.post(t, r8, resvID, "complete", 1))
+	require.NotNil(t, res.TreatmentRecordID)
+	recID := *res.TreatmentRecordID
+
+	// no-reservation record
+	noResvRecID := insertTreatmentRecord(t, e.db, e.tenantID, e.customerID, e.staffID, nil, "2027-01-04", nil)
+
+	cr := newCustomerRouter(t, e, jan(5, 11, 0), false)
+	detail := decodeCustomer(t, doGetCustomer(t, cr, "shop", e.token, e.customerID))
+
+	var withResv, withoutResv *model.TreatmentRecord
+	for i := range detail.Records {
+		if detail.Records[i].ID == recID {
+			withResv = &detail.Records[i]
+		}
+		if detail.Records[i].ID == noResvRecID {
+			withoutResv = &detail.Records[i]
+		}
+	}
+	require.NotNil(t, withResv)
+	require.NotNil(t, withoutResv)
+
+	require.NotNil(t, withResv.StartTime)
+	assert.Equal(t, "08:00", *withResv.StartTime)
+	require.NotNil(t, withResv.EndTime)
+	assert.Equal(t, "09:00", *withResv.EndTime)
+
+	assert.Nil(t, withoutResv.StartTime)
+	assert.Nil(t, withoutResv.EndTime)
+
+	// PUT treatment record response has same values
+	trRec := decodeTreatmentRecord(t, e.updateRecord(t, cr, recID, map[string]any{"staffId": e.staffID, "items": []any{}}))
+	assert.Equal(t, withResv.StartTime, trRec.StartTime)
+	assert.Equal(t, withResv.EndTime, trRec.EndTime)
+
+	trRec2 := decodeTreatmentRecord(t, e.updateRecord(t, cr, noResvRecID, map[string]any{"staffId": e.staffID, "items": []any{}}))
+	assert.Nil(t, trRec2.StartTime)
+	assert.Nil(t, trRec2.EndTime)
 }
 
 // ---------- test 14: 認証（顧客API） ----------

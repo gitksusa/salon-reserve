@@ -20,15 +20,22 @@ export function PrimaryButton({ children, className = '', ...props }: PrimaryBut
   )
 }
 
-type SecondaryButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
-  children: ReactNode
+const TONE_CLASSES = {
+  neutral: 'border-gray-300 text-gray-700 hover:bg-gray-50',
+  success: 'border-green-600 text-green-700 hover:bg-green-50',
+  danger: 'border-red-400 text-red-700 hover:bg-red-50',
 }
 
-export function SecondaryButton({ children, className = '', ...props }: SecondaryButtonProps) {
+type SecondaryButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  children: ReactNode
+  tone?: keyof typeof TONE_CLASSES
+}
+
+export function SecondaryButton({ children, tone = 'neutral', className = '', ...props }: SecondaryButtonProps) {
   return (
     <button
       {...props}
-      className={`min-h-[44px] border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-50 text-gray-700 text-sm font-medium px-5 rounded transition-colors ${className}`}
+      className={`min-h-[44px] border bg-white disabled:opacity-50 text-sm font-medium px-5 rounded transition-colors ${TONE_CLASSES[tone]} ${className}`}
     >
       {children}
     </button>

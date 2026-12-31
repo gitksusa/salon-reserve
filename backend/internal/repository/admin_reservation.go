@@ -149,14 +149,18 @@ func getAdminBooking(ctx context.Context, tx *sql.Tx, tenantID, reservationID st
 
 // queryAdminReservations reads reservations of one tenant with their items. rest is
 // fixed SQL that follows the tenant condition; its parameters start at $2.
+// The name and phone number are the customer's current ones, so that a correction
+// shows everywhere. The email stays as entered: a new one is kept only there.
 func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest string, args ...any) ([]model.AdminReservation, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT r.id, r.kind, r.source, r.status, r.version, r.start_at, r.end_at,
-			s.name, r.is_nominated, r.guest_name_kana, r.guest_phone, r.guest_email,
+			s.name, r.is_nominated, COALESCE(c.name_kana, r.guest_name_kana), COALESCE(c.phone_number, r.guest_phone), r.guest_email,
 			r.contact_method, r.visit_type, r.request_note, r.total_price, r.created_at,
 			r.customer_id, t.id
 		FROM reservations r
 		JOIN staff s ON s.tenant_id = r.tenant_id AND s.id = r.staff_id
+		LEFT JOIN customers c
+			ON c.tenant_id = r.tenant_id AND c.id = r.customer_id AND c.deleted_at IS NULL
 		LEFT JOIN treatment_records t
 			ON t.tenant_id = r.tenant_id AND t.reservation_id = r.id AND t.deleted_at IS NULL
 		WHERE r.tenant_id = $1 AND r.deleted_at IS NULL `+rest,

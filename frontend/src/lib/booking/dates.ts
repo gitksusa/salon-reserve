@@ -21,6 +21,15 @@ export function formatJaDate(dateStr: string, weekday: number): string {
   return `${m}月${d}日（${WEEKDAY_JA[weekday] ?? ''}）`
 }
 
+// formatJaYearDate formats a date as "2027年1月5日（火）"
+export function formatJaYearDate(dateStr: string, weekday: number): string {
+  const parts = dateStr.split('-')
+  const y = parseInt(parts[0] ?? '0', 10)
+  const m = parseInt(parts[1] ?? '1', 10)
+  const d = parseInt(parts[2] ?? '1', 10)
+  return `${y}年${m}月${d}日（${WEEKDAY_JA[weekday] ?? ''}）`
+}
+
 // formatTimeRange returns "10:00〜11:00"
 export function formatTimeRange(startTime: string, durationMinutes: number): string {
   const timeParts = startTime.split(':')

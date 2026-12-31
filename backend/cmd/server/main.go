@@ -96,6 +96,7 @@ func main() {
 			adminTenant.POST("/reservations/:reservationId/reopen", adminResvHandler.ReopenReservation)
 			adminTenant.POST("/customers/search", customerHandler.SearchCustomers)
 			adminTenant.GET("/customers/:customerId", customerHandler.GetCustomer)
+			adminTenant.PUT("/customers/:customerId", customerHandler.UpdateCustomer)
 			adminTenant.PUT("/treatment-records/:recordId", treatmentRecordHandler.UpdateTreatmentRecord)
 		}
 	}

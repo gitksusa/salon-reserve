@@ -247,10 +247,29 @@ func TestAdminReservations_Content(t *testing.T) {
 	}, got)
 }
 
+// Without a current name or phone number, what was entered for the booking is shown.
+func TestAdminReservations_EnteredContacts(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(5, 9, 0), false)
+	e.book(t, jan(5, 10, 0))
+	shown := func() string {
+		res := e.list(t, r, "").Reservations[0]
+		return *res.NameKana + "/" + *res.Phone
+	}
+
+	e.exec(t, `UPDATE customers SET name_kana = 'アタラシイ ナマエ', phone_number = NULL WHERE id = $1`, e.customerID)
+	assert.Equal(t, "アタラシイ ナマエ/09012345678", shown())
+	e.exec(t, `UPDATE customers SET phone_number = '08011112222' WHERE id = $1`, e.customerID)
+	assert.Equal(t, "アタラシイ ナマエ/08011112222", shown())
+	e.exec(t, `UPDATE customers SET deleted_at = now() WHERE id = $1`, e.customerID)
+	assert.Equal(t, "テスト タロウ/09012345678", shown())
+}
+
 func TestAdminReservations_MaskContacts(t *testing.T) {
 	e := newAdminResvEnv(t)
 	id := e.book(t, jan(5, 10, 0))
-	e.exec(t, `UPDATE reservations SET guest_phone = '0312345678', guest_email = 'a@example.com' WHERE id = $1`, e.book(t, jan(5, 12, 0)))
+	otherID := insertFullCustomer(t, e.db, e.tenantID, "サトウ ハナコ", nil, sp("0312345678"), nil)
+	insertWebBooking(t, e.db, e.tenantID, e.staffID, otherID, jan(5, 12, 0), jan(5, 13, 0), "サトウ ハナコ", "0312345678", "a@example.com", "other-customer")
 	masked, plain := e.router(jan(5, 9, 0), true), e.router(jan(5, 9, 0), false)
 
 	for _, path := range []string{"", "/recent"} {
