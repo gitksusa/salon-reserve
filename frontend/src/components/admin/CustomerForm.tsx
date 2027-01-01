@@ -8,6 +8,7 @@ import {
   ApiErrorMessage,
   Dialog,
   Field,
+  LOGIN_EXPIRED,
   PrimaryButton,
   SecondaryButton,
   inputStyle,
@@ -62,6 +63,7 @@ function initialForm(customer: CustomerInfo): FormState {
 }
 
 function apiErrorToMessage(status: number, error: string): string {
+  if (status === 401) return LOGIN_EXPIRED
   if (status === 409 && error === 'customer exists')
     return 'カナ氏名と電話番号が同じお客様が、すでに登録されています。'
   if (status === 409 && error === 'version conflict')

@@ -39,6 +39,8 @@ function Customers() {
   const [loading, setLoading] = useState(true)
   const [loadFailed, setLoadFailed] = useState(false)
   const requestRef = useRef<AbortController | null>(null)
+  // Changing this loads the same list again
+  const [loadCount, setLoadCount] = useState(0)
 
   const load = useCallback(async () => {
     requestRef.current?.abort()
@@ -48,6 +50,7 @@ function Customers() {
 
     const result = await searchCustomers(slug, search.query, search.page, request.signal)
     if (request.signal.aborted) return // another search was started
+    requestRef.current = null
     setLoading(false)
     setLoadFailed(!result.ok)
     if (result.ok) setShown({ ...search, ...result.data })
@@ -56,7 +59,7 @@ function Customers() {
   useEffect(() => {
     load()
     return () => requestRef.current?.abort()
-  }, [load])
+  }, [load, loadCount])
 
   useReturnToRow(selectedCustomer)
 
@@ -65,7 +68,11 @@ function Customers() {
     setSearch({ query: input.trim(), page: 1 })
   }
 
-  function handleCustomerSaved(customer: CustomerInfo) {
+  function handleCustomerSaved(customer: CustomerInfo, isOpen: boolean) {
+    // A list that was requested before the save would not have the change. A late answer can
+    // be older than another save.
+    if (requestRef.current || !isOpen) setLoadCount((n) => n + 1)
+    if (!isOpen) return
     setShown(
       (prev) =>
         prev && {

@@ -9,11 +9,13 @@ import {
   listReservationsByDate,
   type AdminReservation,
   type CustomerInfo,
+  type TreatmentRecord,
 } from '@/lib/admin/api'
 import { addDays, formatJaDate, weekdayFromDate } from '@/lib/booking/dates'
 import { formatDuration, formatPrice } from '@/lib/salon/format'
 import { Dialog, LIST, PrimaryButton, RowArrow, SecondaryButton, Skeleton, type DialogHandle } from '@/components/admin/ui'
 import { CustomerPanel } from '@/components/admin/CustomerPanel'
+import { useIsOpenRef } from '@/components/admin/useIsOpenRef'
 import { useReturnToRow } from '@/components/admin/useReturnToRow'
 
 type Action = 'complete' | 'reopen'
@@ -178,7 +180,7 @@ function ReservationRow({
         <div role="alert" className="relative z-10 mt-2 text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2">
           <p>{problem.text}</p>
           {problem.canReload && (
-            <button type="button" onClick={onReload} className="min-h-[44px] underline">
+            <button type="button" onClick={onReload} className="min-h-[44px] underline" data-leave>
               一覧を読み直す
             </button>
           )}
@@ -279,6 +281,9 @@ function Reservations() {
   // A button of the list made the panel start again, and keeps the focus
   const [keepFocus, setKeepFocus] = useState(false)
   const requestRef = useRef<AbortController | null>(null)
+  const isOpenRef = useIsOpenRef()
+  // Changing this loads the same list again
+  const [loadCount, setLoadCount] = useState(0)
 
   const load = useCallback(async () => {
     requestRef.current?.abort()
@@ -291,6 +296,7 @@ function Reservations() {
       ? await listRecentReservations(slug, request.signal)
       : await listReservationsByDate(slug, from, request.signal)
     if (request.signal.aborted) return // another list was opened
+    requestRef.current = null
 
     if (!result.ok && result.status === 400) {
       router.replace(pathname) // the date in the URL is wrong
@@ -307,7 +313,7 @@ function Reservations() {
   useEffect(() => {
     load()
     return () => requestRef.current?.abort()
-  }, [load])
+  }, [load, loadCount])
 
   useEffect(() => {
     if (focusId) document.getElementById(`action-${focusId}`)?.focus()
@@ -336,6 +342,8 @@ function Reservations() {
     const { res, action } = confirming
     setSubmitting(true)
     const result = await changeReservationStatus(slug, res.id, action, res.version)
+    // The browser can go back while the dialog is open
+    if (!isOpenRef.current) return
     setSubmitting(false)
     dialog?.close()
 
@@ -382,18 +390,40 @@ function Reservations() {
     return query ? `${pathname}?${query}` : pathname
   }
 
-  function handleCustomerSaved(customer: CustomerInfo) {
+  function handleCustomerSaved(customer: CustomerInfo, isOpen: boolean) {
+    reloadIfOld(isOpen)
+    if (!isOpen) return
     setShown(
       (prev) =>
         prev && {
           ...prev,
           reservations: prev.reservations.map((r) =>
             r.customerId === customer.id
-              ? { ...r, nameKana: customer.nameKana, phone: customer.phone ?? r.phone }
+              ? { ...r, nameKana: customer.nameKana, phone: customer.phone }
               : r,
           ),
         },
     )
+  }
+
+  // Undoing the visit needs the version that the save has just made
+  function handleRecordSaved(record: TreatmentRecord, isOpen: boolean) {
+    reloadIfOld(isOpen)
+    const version = record.reservationVersion
+    if (!isOpen || version === null) return
+    setShown(
+      (prev) =>
+        prev && {
+          ...prev,
+          reservations: prev.reservations.map((r) => (r.id === record.reservationId ? { ...r, version } : r)),
+        },
+    )
+  }
+
+  // A list that was requested before a save would not have the change. A late answer can be
+  // older than another save.
+  function reloadIfOld(isOpen: boolean) {
+    if (requestRef.current || !isOpen) setLoadCount((n) => n + 1)
   }
 
   const renderRow = (res: AdminReservation, showDate = false) => (
@@ -407,6 +437,9 @@ function Reservations() {
       customerHref={res.customerId && hrefWith({ reservation: res.id, customer: res.customerId })}
       onAction={(action) => openConfirm(res, action)}
       onReload={async () => {
+        // The right side too: what someone else wrote must be seen before it is deleted
+        setPanelVersion((v) => v + 1)
+        setKeepFocus(true)
         await load()
         setFocusId(res.id)
       }}
@@ -486,6 +519,7 @@ function Reservations() {
             )
           }
           onCustomerSaved={handleCustomerSaved}
+          onRecordSaved={handleRecordSaved}
         />
       ) : (
         <p className="hidden lg:block text-sm text-gray-500">予約を選んでください。</p>

@@ -1,22 +1,40 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
+import { setHistoryGuard } from '@/components/HistoryGuard'
+
+const MESSAGE = '直した内容は保存されていません。このまま進みますか？'
 
 export function useLeaveWarning(dirty: boolean) {
+  // Where the form is, to come back to after "back" was pressed by mistake
+  const placeRef = useRef<{ state: unknown; url: string } | null>(null)
+  useEffect(() => {
+    placeRef.current = { state: window.history.state, url: window.location.href }
+  })
+
   useEffect(() => {
     if (!dirty) return
     const warn = (e: BeforeUnloadEvent) => e.preventDefault()
     // Links inside the admin pages, the logout button, and list action buttons do not cause "beforeunload"
     const ask = (e: MouseEvent) => {
-      if (!(e.target as Element).closest('a[href], header button, button[data-leave]')) return
-      if (window.confirm('直した内容は保存されていません。このまま進みますか？')) return
+      if (!(e.target as Element).closest('a[href]:not([target]), header button, button[data-leave]')) return
+      if (window.confirm(MESSAGE)) return
       e.preventDefault()
       e.stopPropagation()
     }
+    // The URL has already changed here. The router does not notice anything.
+    const askOnHistory = (e: PopStateEvent) => {
+      const place = placeRef.current
+      if (!place || window.confirm(MESSAGE)) return
+      e.stopImmediatePropagation()
+      window.history.pushState(place.state, '', place.url)
+    }
     window.addEventListener('beforeunload', warn)
+    setHistoryGuard(askOnHistory)
     document.addEventListener('click', ask, true)
     return () => {
       window.removeEventListener('beforeunload', warn)
+      setHistoryGuard(null)
       document.removeEventListener('click', ask, true)
     }
   }, [dirty])

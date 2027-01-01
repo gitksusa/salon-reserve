@@ -85,6 +85,10 @@ export function Field({ id, label, required = false, error, hint, children }: Fi
   )
 }
 
+// A form shows this message when a save was refused with 401
+export const LOGIN_EXPIRED =
+  'ログインの期限が切れたため、保存できませんでした。入力した内容は残っています。別のタブでログインし直してから、この画面でもう一度保存してください。'
+
 type ApiErrorMessageProps = {
   message: string
 }
@@ -92,9 +96,14 @@ type ApiErrorMessageProps = {
 export function ApiErrorMessage({ message }: ApiErrorMessageProps) {
   if (!message) return null
   return (
-    <p role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded px-3 py-2">
-      {message}
-    </p>
+    <div role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded px-3 py-2">
+      <p>{message}</p>
+      {message === LOGIN_EXPIRED && (
+        <a href="/login" target="_blank" className="min-h-[44px] inline-flex items-center underline">
+          別のタブでログインする
+        </a>
+      )}
+    </div>
   )
 }
 

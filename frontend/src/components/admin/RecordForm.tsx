@@ -15,6 +15,7 @@ import {
   ApiErrorMessage,
   Dialog,
   Field,
+  LOGIN_EXPIRED,
   PrimaryButton,
   SecondaryButton,
   inputStyle,
@@ -51,12 +52,13 @@ type FormErrors = Partial<Record<string, string>>
 
 const REQUIRED = '入力してください。'
 const PRICE_ERROR = '0〜1,000,000の整数で入力してください。'
+const TOTAL_ERROR = '0〜20,000,000の整数で入力してください。'
 const TEXT_ERROR = '2000文字以内で入力してください。'
 
 // For a field that only the server found to be wrong
 const SERVER_ERRORS: FormErrors = {
   staffId: '選び直してください。',
-  totalPrice: PRICE_ERROR,
+  totalPrice: TOTAL_ERROR,
   content: TEXT_ERROR,
   note: TEXT_ERROR,
   items: '内訳を確かめてください。',
@@ -73,10 +75,12 @@ function initialForm(record: TreatmentRecord): FormState {
 }
 
 const isPrice = (s: string) => isIntegerBetween(normalizeNumeric(s), 0, 1_000_000)
+// The largest total that the items can have
+const isTotal = (s: string) => isIntegerBetween(normalizeNumeric(s), 0, MAX_ITEMS * 1_000_000)
 
 function validate(form: FormState): FormErrors {
   const errors: FormErrors = {}
-  if (normalizeNumeric(form.totalPrice) !== '' && !isPrice(form.totalPrice)) errors.totalPrice = PRICE_ERROR
+  if (normalizeNumeric(form.totalPrice) !== '' && !isTotal(form.totalPrice)) errors.totalPrice = TOTAL_ERROR
   if ([...sanitizeText(form.content)].length > 2000) errors.content = TEXT_ERROR
   if ([...sanitizeText(form.note)].length > 2000) errors.note = TEXT_ERROR
   for (const item of form.items) {
@@ -109,6 +113,8 @@ function toBody(form: FormState, updatedAt: string): TreatmentRecordBody {
 
 function recordApiErrorToMessage(status: number): string {
   switch (status) {
+    case 401:
+      return LOGIN_EXPIRED
     case 404:
       return '施術記録が見つかりませんでした。来店完了が取り消された可能性があります。画面を読み込み直してください。'
     case 409:
@@ -150,7 +156,7 @@ export function RecordForm({ slug, record, staff, menus, onSaved, onCancel }: Re
     (sum, item) => sum + (isPrice(item.price) ? Number(normalizeNumeric(item.price)) : 0),
     0,
   )
-  const isDifferent = isPrice(form.totalPrice) && Number(normalizeNumeric(form.totalPrice)) !== itemsTotal
+  const isDifferent = isTotal(form.totalPrice) && Number(normalizeNumeric(form.totalPrice)) !== itemsTotal
   // Someone who no longer takes bookings can still be the one of an old record
   const staffOptions = staff.some((s) => s.id === record.staffId)
     ? staff
