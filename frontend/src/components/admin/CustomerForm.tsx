@@ -206,7 +206,7 @@ export function CustomerForm({ slug, customer, onSaved, onCancel }: Props) {
   const emailHint = hintFor(initial.email)
 
   return (
-    <div ref={boxRef} className="border border-gray-200 rounded-lg px-4 py-4 bg-white space-y-4">
+    <div ref={boxRef} className="border border-gray-200 rounded-xl px-4 py-4 bg-white space-y-4">
       <h3 ref={headingRef} tabIndex={-1} className="font-semibold text-gray-800">
         基本情報
       </h3>

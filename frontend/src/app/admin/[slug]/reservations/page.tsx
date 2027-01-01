@@ -15,6 +15,7 @@ import { addDays, formatJaDate, weekdayFromDate } from '@/lib/booking/dates'
 import { formatDuration, formatPrice } from '@/lib/salon/format'
 import { Dialog, LIST, PrimaryButton, RowArrow, SecondaryButton, Skeleton, type DialogHandle } from '@/components/admin/ui'
 import { CustomerPanel } from '@/components/admin/CustomerPanel'
+import { useCloseOnBlank } from '@/components/admin/useCloseOnBlank'
 import { useIsOpenRef } from '@/components/admin/useIsOpenRef'
 import { useReturnToRow } from '@/components/admin/useReturnToRow'
 
@@ -319,7 +320,18 @@ function Reservations() {
     if (focusId) document.getElementById(`action-${focusId}`)?.focus()
   }, [focusId])
 
+  // The current view and dates, with something else on the right
+  function hrefWith(selection: { reservation?: string | null; customer?: string; record?: string }): string {
+    const params = new URLSearchParams()
+    for (const [key, value] of Object.entries({ view: searchParams.get('view'), from, ...selection })) {
+      if (value) params.set(key, value)
+    }
+    const query = params.toString()
+    return query ? `${pathname}?${query}` : pathname
+  }
+
   useReturnToRow(selectedCustomer ? selectedReservation : null)
+  useCloseOnBlank(selectedCustomer ? hrefWith({}) : null)
 
   useEffect(() => {
     setKeepFocus(false)
@@ -378,16 +390,6 @@ function Reservations() {
       text: action === 'complete' ? '来店完了にしました。' : '来店完了を取り消しました。',
     })
     setFocusId(updated.id)
-  }
-
-  // The current view and dates, with something else on the right
-  function hrefWith(selection: { reservation?: string | null; customer?: string; record?: string }): string {
-    const params = new URLSearchParams()
-    for (const [key, value] of Object.entries({ view: searchParams.get('view'), from, ...selection })) {
-      if (value) params.set(key, value)
-    }
-    const query = params.toString()
-    return query ? `${pathname}?${query}` : pathname
   }
 
   function handleCustomerSaved(customer: CustomerInfo, isOpen: boolean) {
@@ -449,11 +451,11 @@ function Reservations() {
   return (
     // Below lg only one column is visible. The list is hidden, not removed, so that it
     // does not load again.
-    <div className="lg:flex lg:gap-6">
-      <div className={`min-w-0 lg:w-88 lg:shrink-0 ${selectedCustomer ? 'max-lg:hidden' : ''}`}>
+    <div>
+      <div className={`mb-4 flex flex-wrap items-center gap-x-6 gap-y-2 ${selectedCustomer ? 'max-lg:hidden' : ''}`}>
         <h2 className="text-xl font-semibold text-gray-800">予約</h2>
 
-        <nav aria-label="予約の表示" className="flex gap-2 mb-4 border-b border-gray-200">
+        <nav aria-label="予約の表示" className="flex rounded-full border border-gray-300">
           <Tab href={pathname} current={!isRecent}>
             日付ごと
           </Tab>
@@ -461,69 +463,72 @@ function Reservations() {
             新着
           </Tab>
         </nav>
-
-        {/* Always present, so that screen readers notice the new text */}
-        <div role="status" className="sr-only">
-          {message?.text}
-        </div>
-
-        {loading && !shown && <ListSkeleton />}
-
-        {!loading && loadFailed && (
-          <div className="space-y-2">
-            <p className="text-sm text-gray-700">予約を取得できませんでした。</p>
-            <SecondaryButton type="button" onClick={load}>
-              もう一度試す
-            </SecondaryButton>
-          </div>
-        )}
-
-        {shown && !(loadFailed && !loading) && (
-          // inert: nothing can be pressed while the next list is loading
-          <div inert={loading} className={loading ? 'opacity-50' : undefined}>
-            {shown.from === undefined ? (
-              shown.reservations.length === 0 ? (
-                <p className="text-sm text-gray-500">WEB予約はまだありません。</p>
-              ) : (
-                <ul className={LIST}>{shown.reservations.map((res) => renderRow(res, true))}</ul>
-              )
-            ) : (
-              <Week from={shown.from} today={shown.today} reservations={shown.reservations} renderRow={renderRow} />
-            )}
-          </div>
-        )}
       </div>
 
-      {selectedCustomer ? (
-        <CustomerPanel
-          key={`${selectedCustomer}-${panelVersion}`}
-          slug={slug}
-          customerId={selectedCustomer}
-          backLink={
-            <Link
-              href={hrefWith({})}
-              scroll={false}
-              className="min-h-[44px] inline-flex items-center text-sm text-blue-600 hover:text-blue-800 underline lg:hidden"
-            >
-              予約の一覧へ
-            </Link>
-          }
-          customerHref={(id) => hrefWith({ reservation: selectedReservation, customer: id })}
-          focusName={!keepFocus}
-          newRecordId={selectedRecord}
-          onRecordOpened={() =>
-            window.history.replaceState(
-              null,
-              '',
-              hrefWith({ reservation: selectedReservation, customer: selectedCustomer }),
-            )
-          }
-          onCustomerSaved={handleCustomerSaved}
-          onRecordSaved={handleRecordSaved}
-        />
-      ) : (
-        <p className="hidden lg:block text-sm text-gray-500">予約を選んでください。</p>
-      )}
+      <div className="lg:flex lg:gap-6">
+        <div className={`min-w-0 ${selectedCustomer ? 'max-lg:hidden lg:w-72 lg:shrink-0' : 'flex-1'}`}>
+          {/* Always present, so that screen readers notice the new text */}
+          <div role="status" className="sr-only">
+            {message?.text}
+          </div>
+
+          {loading && !shown && <ListSkeleton />}
+
+          {!loading && loadFailed && (
+            <div className="space-y-2">
+              <p className="text-sm text-gray-700">予約を取得できませんでした。</p>
+              <SecondaryButton type="button" onClick={load}>
+                もう一度試す
+              </SecondaryButton>
+            </div>
+          )}
+
+          {shown && !(loadFailed && !loading) && (
+            // inert: nothing can be pressed while the next list is loading
+            <div inert={loading} className={loading ? 'opacity-50' : undefined}>
+              {shown.from === undefined ? (
+                shown.reservations.length === 0 ? (
+                  <p className="text-sm text-gray-500">WEB予約はまだありません。</p>
+                ) : (
+                  <ul className={LIST}>{shown.reservations.map((res) => renderRow(res, true))}</ul>
+                )
+              ) : (
+                <Week from={shown.from} today={shown.today} reservations={shown.reservations} renderRow={renderRow} />
+              )}
+            </div>
+          )}
+        </div>
+
+        {selectedCustomer && (
+          <CustomerPanel
+            key={`${selectedCustomer}-${panelVersion}`}
+            slug={slug}
+            customerId={selectedCustomer}
+            closeHref={hrefWith({})}
+            backLink={
+              <Link
+                href={hrefWith({})}
+                scroll={false}
+                className="min-h-[44px] inline-flex items-center text-sm text-blue-600 hover:text-blue-800 underline lg:hidden"
+              >
+                予約の一覧へ
+              </Link>
+            }
+            customerHref={(id) => hrefWith({ reservation: selectedReservation, customer: id })}
+            focusName={!keepFocus}
+            newRecordId={selectedRecord}
+            onRecordOpened={() =>
+              window.history.replaceState(
+                null,
+                '',
+                hrefWith({ reservation: selectedReservation, customer: selectedCustomer }),
+              )
+            }
+            onCustomerSaved={handleCustomerSaved}
+            onRecordSaved={handleRecordSaved}
+          />
+        )}
+      </div>
 
       {confirming && (
         <ConfirmDialog
@@ -565,7 +570,7 @@ function Tab({ href, current, children }: { href: string; current: boolean; chil
     <Link
       href={href}
       aria-current={current ? 'page' : undefined}
-      className="min-h-[44px] flex items-center px-3 text-sm border-b-2 border-transparent text-gray-600 hover:text-gray-900 aria-[current=page]:border-blue-600 aria-[current=page]:text-blue-600"
+      className="min-h-[44px] flex items-center px-4 text-sm text-gray-600 hover:text-gray-900 rounded-full aria-[current=page]:bg-blue-100 aria-[current=page]:text-blue-800 aria-[current=page]:font-semibold"
     >
       {children}
     </Link>
@@ -583,7 +588,7 @@ function Week({ from, today, reservations, renderRow }: WeekProps) {
   const pathname = usePathname()
   const href = (first: string) => (first === today ? pathname : `${pathname}?from=${first}`)
   const linkClass =
-    'min-h-[44px] flex items-center border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-sm px-3 rounded'
+    'min-h-[44px] flex items-center border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-sm px-3 rounded-full'
 
   return (
     <>

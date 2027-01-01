@@ -1,16 +1,17 @@
 'use client'
 
 import { ReactNode, Ref, useEffect, useImperativeHandle, useRef } from 'react'
+import Link from 'next/link'
 
 // A list whose rows are divided by thin lines
 export const LIST = 'divide-y divide-gray-200 border-y border-gray-200'
 
 // The part on the right of a list. It stays in view and scrolls by itself. The padding
 // keeps focus rings visible.
-export const PANEL = 'lg:sticky lg:top-6 lg:max-h-[calc(100vh-3rem)] lg:overflow-y-auto lg:p-1 lg:-m-1'
+export const PANEL = 'lg:sticky lg:top-6 lg:max-h-[calc(100vh-3rem)] lg:overflow-y-auto lg:border-l lg:border-gray-200 lg:pl-6 lg:pr-2 lg:py-2 lg:-mr-2 lg:-my-2'
 
 export const inputStyle =
-  'w-full border border-gray-300 rounded px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-blue-400'
+  'w-full border border-gray-400 rounded-lg px-3 py-2 text-base min-h-[44px] focus:outline-none focus:ring-2 focus:ring-blue-400'
 
 type PrimaryButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   ref?: Ref<HTMLButtonElement>
@@ -21,7 +22,7 @@ export function PrimaryButton({ children, className = '', ...props }: PrimaryBut
   return (
     <button
       {...props}
-      className={`min-h-[44px] bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium px-5 rounded transition-colors ${className}`}
+      className={`min-h-[44px] bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium px-5 rounded-full transition-colors ${className}`}
     >
       {children}
     </button>
@@ -43,7 +44,7 @@ export function SecondaryButton({ children, tone = 'neutral', className = '', ..
   return (
     <button
       {...props}
-      className={`min-h-[44px] border bg-white disabled:opacity-50 text-sm font-medium px-5 rounded transition-colors ${TONE_CLASSES[tone]} ${className}`}
+      className={`min-h-[44px] border bg-white disabled:opacity-50 text-sm font-medium px-5 rounded-full transition-colors ${TONE_CLASSES[tone]} ${className}`}
     >
       {children}
     </button>
@@ -121,6 +122,23 @@ export function Skeleton({ className }: { className: string }) {
   return <div aria-hidden className={`rounded bg-gray-200 ${className}`} />
 }
 
+// CloseLink closes the right panel at lg+. Below lg the back link is used instead.
+export function CloseLink({ href }: { href: string }) {
+  return (
+    <Link
+      href={href}
+      scroll={false}
+      aria-label="閉じる"
+      className="hidden lg:flex items-center justify-center w-11 h-11 shrink-0 text-gray-400 hover:text-gray-700"
+    >
+      <svg aria-hidden width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <line x1="4" y1="4" x2="16" y2="16" />
+        <line x1="16" y1="4" x2="4" y2="16" />
+      </svg>
+    </Link>
+  )
+}
+
 export type DialogHandle = {
   // Closing gives the focus back to the button that opened the dialog
   close: () => void
@@ -148,7 +166,7 @@ export function Dialog({ ref, label, submitting, onClose, children }: DialogProp
     <dialog
       ref={dialogRef}
       aria-label={label}
-      className="m-auto w-full max-w-lg rounded-lg shadow-xl p-0 backdrop:bg-black/40"
+      className="m-auto w-full max-w-lg rounded-2xl shadow-xl p-0 backdrop:bg-black/40"
       onCancel={(e) => {
         if (submitting) e.preventDefault()
       }}

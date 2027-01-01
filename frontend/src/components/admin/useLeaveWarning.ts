@@ -5,12 +5,27 @@ import { setHistoryGuard } from '@/components/HistoryGuard'
 
 const MESSAGE = '直した内容は保存されていません。このまま進みますか？'
 
+// How many open forms have input that is not saved
+let dirtyCount = 0
+
+export function hasUnsavedInput(): boolean {
+  return dirtyCount > 0
+}
+
 export function useLeaveWarning(dirty: boolean) {
   // Where the form is, to come back to after "back" was pressed by mistake
   const placeRef = useRef<{ state: unknown; url: string } | null>(null)
   useEffect(() => {
     placeRef.current = { state: window.history.state, url: window.location.href }
   })
+
+  useEffect(() => {
+    if (!dirty) return
+    dirtyCount++
+    return () => {
+      dirtyCount--
+    }
+  }, [dirty])
 
   useEffect(() => {
     if (!dirty) return
