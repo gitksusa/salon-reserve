@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +13,7 @@ import (
 )
 
 type CustomerRepository interface {
-	SearchCustomers(ctx context.Context, tenantID string, search model.CustomerSearch) ([]model.CustomerSummary, bool, error)
+	SearchCustomers(ctx context.Context, tenantID string, search model.CustomerSearch) ([]model.CustomerSummary, bool, []model.KanaRow, error)
 	GetCustomer(ctx context.Context, tenantID, customerID string, now time.Time) (model.CustomerDetail, error)
 	UpdateCustomer(ctx context.Context, tenantID, customerID string, input model.CustomerInput) (model.CustomerInfo, []model.CustomerSamePhone, error)
 }
@@ -27,6 +28,18 @@ func NewCustomerRepository(db *sql.DB) CustomerRepository {
 
 const customersPerPage = 50
 
+// kanaOrder sorts ガ with カ and ヴ with ウ. The default order of the database has
+// them after all others.
+const kanaOrder = `c.name_kana COLLATE "ja-x-icu", c.id`
+
+// customerOrders has one entry for each of model.CustomerSorts. Customers without
+// a visit are always the last.
+var customerOrders = map[string]string{
+	model.SortKana:        kanaOrder,
+	model.SortVisitedDesc: `max(tr.visited_on) DESC NULLS LAST, ` + kanaOrder,
+	model.SortVisitedAsc:  `max(tr.visited_on) ASC NULLS LAST, ` + kanaOrder,
+}
+
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // containsPattern returns a LIKE pattern in which %, _ and \ are plain characters.
@@ -34,22 +47,58 @@ func containsPattern(s string) string {
 	return "%" + likeEscaper.Replace(s) + "%"
 }
 
-// SearchCustomers returns one page of customers and whether there are more.
-func (r *postgresCustomerRepository) SearchCustomers(ctx context.Context, tenantID string, search model.CustomerSearch) ([]model.CustomerSummary, bool, error) {
-	args := []any{tenantID, customersPerPage + 1, (search.Page - 1) * customersPerPage}
+var kanaRowNames = []string{"ア", "カ", "サ", "タ", "ナ", "ハ", "マ", "ヤ", "ラ", "ワ"}
+
+// kanaRowOf returns the row of the kana table that a character is in, or "".
+func kanaRowOf(ch string) string {
+	switch {
+	case "ァ" <= ch && ch <= "オ", ch == "ヴ":
+		return "ア"
+	case "カ" <= ch && ch <= "ゴ", ch == "ヵ", ch == "ヶ":
+		return "カ"
+	case "サ" <= ch && ch <= "ゾ":
+		return "サ"
+	case "タ" <= ch && ch <= "ド":
+		return "タ"
+	case "ナ" <= ch && ch <= "ノ":
+		return "ナ"
+	case "ハ" <= ch && ch <= "ポ":
+		return "ハ"
+	case "マ" <= ch && ch <= "モ":
+		return "マ"
+	case "ャ" <= ch && ch <= "ヨ":
+		return "ヤ"
+	case "ラ" <= ch && ch <= "ロ":
+		return "ラ"
+	case "ヮ" <= ch && ch <= "ン":
+		return "ワ"
+	}
+	return ""
+}
+
+// SearchCustomers returns one page of customers and whether there are more. Only
+// when they are sorted by kana, it also returns where each row begins.
+func (r *postgresCustomerRepository) SearchCustomers(ctx context.Context, tenantID string, search model.CustomerSearch) ([]model.CustomerSummary, bool, []model.KanaRow, error) {
+	args := []any{tenantID}
 	where := ""
 	switch {
 	case search.Phone != "" && search.ExactPhone:
-		where = `AND c.phone_number = $4`
 		args = append(args, search.Phone)
+		where = `AND c.phone_number = $2`
 	case search.Phone != "":
-		where = `AND c.phone_number LIKE $4`
 		args = append(args, containsPattern(search.Phone))
+		where = `AND c.phone_number LIKE $2`
 	case search.NameKana != "":
 		// Spaces are ignored, including the full-width one
-		where = `AND (translate(c.name_kana, ' 　', '') LIKE $4 OR translate(normalize(c.name, NFKC), ' ', '') LIKE $5)`
 		args = append(args, containsPattern(search.NameKana), containsPattern(search.Name))
+		where = `AND (translate(c.name_kana, ' 　', '') LIKE $2 OR translate(normalize(c.name, NFKC), ' ', '') LIKE $3)`
 	}
+
+	order, ok := customerOrders[search.Sort]
+	if !ok {
+		return nil, false, nil, fmt.Errorf("unknown sort %q", search.Sort)
+	}
+	limit := fmt.Sprintf("LIMIT %d OFFSET %d", customersPerPage+1, (search.Page-1)*customersPerPage)
 
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT c.id, c.name_kana, c.name, c.phone_number,
@@ -58,10 +107,10 @@ func (r *postgresCustomerRepository) SearchCustomers(ctx context.Context, tenant
 		LEFT JOIN treatment_records tr ON tr.tenant_id = c.tenant_id AND tr.customer_id = c.id AND tr.deleted_at IS NULL
 		WHERE c.tenant_id = $1 AND c.deleted_at IS NULL `+where+`
 		GROUP BY c.id
-		ORDER BY c.name_kana, c.id
-		LIMIT $2 OFFSET $3`, args...)
+		ORDER BY `+order+`
+		`+limit, args...)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	defer rows.Close()
 
@@ -69,18 +118,66 @@ func (r *postgresCustomerRepository) SearchCustomers(ctx context.Context, tenant
 	for rows.Next() {
 		var c model.CustomerSummary
 		if err := rows.Scan(&c.ID, &c.NameKana, &c.Name, &c.Phone, &c.LastVisitedOn, &c.VisitCount); err != nil {
-			return nil, false, err
+			return nil, false, nil, err
 		}
 		list = append(list, c)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 
-	if len(list) > customersPerPage {
-		return list[:customersPerPage], true, nil
+	hasNext := len(list) > customersPerPage
+	if hasNext {
+		list = list[:customersPerPage]
 	}
-	return list, false, nil
+
+	kanaRows := []model.KanaRow{}
+	if search.Sort == model.SortKana {
+		kanaRows, err = r.readKanaRows(ctx, where, args)
+	}
+	return list, hasNext, kanaRows, err
+}
+
+// readKanaRows finds the first customer of each row that has any, in the same list
+// as SearchCustomers. where and args are the conditions of that list.
+func (r *postgresCustomerRepository) readKanaRows(ctx context.Context, where string, args []any) ([]model.KanaRow, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT left(name_kana, 1), min(n), (array_agg(id ORDER BY n))[1]
+		FROM (
+			SELECT c.id, c.name_kana, row_number() OVER (ORDER BY `+kanaOrder+`) AS n
+			FROM customers c
+			WHERE c.tenant_id = $1 AND c.deleted_at IS NULL `+where+`
+		) numbered
+		GROUP BY 1
+		ORDER BY 2`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	first := map[string]model.KanaRow{}
+	for rows.Next() {
+		var initial, customerID string
+		var n int // from 1
+		if err := rows.Scan(&initial, &n, &customerID); err != nil {
+			return nil, err
+		}
+		name := kanaRowOf(initial)
+		if _, ok := first[name]; !ok {
+			first[name] = model.KanaRow{Row: name, Page: (n-1)/customersPerPage + 1, CustomerID: customerID}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	kanaRows := []model.KanaRow{}
+	for _, name := range kanaRowNames {
+		if row, ok := first[name]; ok {
+			kanaRows = append(kanaRows, row)
+		}
+	}
+	return kanaRows, nil
 }
 
 // readCustomerAndSamePhone reads one customer's info and other customers sharing

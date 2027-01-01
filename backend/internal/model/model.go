@@ -207,6 +207,24 @@ type CustomerSearch struct {
 	Phone      string // digits only
 	ExactPhone bool   // compare all digits, not a part of them
 	Page       int    // from 1
+	Sort       string // one of CustomerSorts
+}
+
+// CustomerSorts are by the name in kana, and by the last visit, newest or oldest first.
+var CustomerSorts = []string{SortKana, SortVisitedDesc, SortVisitedAsc}
+
+const (
+	SortKana        = "kana"
+	SortVisitedDesc = "visitedDesc"
+	SortVisitedAsc  = "visitedAsc"
+)
+
+// KanaRow tells where the customers of one row of the kana table (ア, カ, サ, ...)
+// begin in a list sorted by kana.
+type KanaRow struct {
+	Row        string `json:"row"`
+	Page       int    `json:"page"`
+	CustomerID string `json:"customerId"`
 }
 
 // CustomerSummary is one row in the customer search result.
