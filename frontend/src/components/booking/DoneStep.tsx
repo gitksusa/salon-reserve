@@ -2,26 +2,34 @@ import { formatJaDate, weekdayFromDate } from '@/lib/booking/dates'
 import { formatPrice, formatDuration } from '@/lib/salon/format'
 import type { ReservationInfo } from '@/lib/booking/api'
 import PhoneNotice from './PhoneNotice'
-import { SummaryRow, headingStyle } from './parts'
+import { SummaryRow, headingStyle, noticeStyle } from './parts'
 
 type Props = {
   reservation: ReservationInfo
   slug: string
   phone: string | undefined
   demoMode: boolean
+  isNew: boolean
 }
 
-export default function DoneStep({ reservation, slug, phone, demoMode }: Props) {
+export default function DoneStep({ reservation, slug, phone, demoMode, isNew }: Props) {
   return (
     <>
       <h1 style={headingStyle}>予約を受け付けました</h1>
+
+      {!isNew && (
+        <p style={noticeStyle}>先ほど送った内容で、ご予約が完了していました。下の内容をご確認ください。</p>
+      )}
 
       <dl style={{ margin: '0 0 1.5rem' }}>
         <SummaryRow label="日時">
           {formatJaDate(reservation.date, weekdayFromDate(reservation.date))}
           {reservation.startTime}〜{reservation.endTime}
         </SummaryRow>
-        <SummaryRow label="担当">{reservation.staffName}</SummaryRow>
+        <SummaryRow label="担当">
+          {reservation.staffName}
+          {reservation.isNominated && '（指名）'}
+        </SummaryRow>
         <SummaryRow label="メニュー">
           {reservation.menus.map((m) => `${m.name}　${formatPrice(m.price)}`).join('\n')}
         </SummaryRow>

@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react'
 
-// Parts shared by the customer info, confirmation and done steps
+// Parts shared by the sections, the confirmation and the done screen
 
 export function SummaryRow({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -39,16 +39,37 @@ export const headingStyle: CSSProperties = {
   marginBottom: '1rem',
 }
 
-export const fixedBarStyle: CSSProperties = {
-  position: 'fixed',
-  bottom: 0,
-  left: 0,
-  right: 0,
-  zIndex: 40,
-  background: 'var(--mood-bg-solid)',
-  borderTop: '1px solid var(--mood-border)',
-  padding: '0.75rem 1rem',
-  paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))',
+export const noticeStyle: CSSProperties = {
+  marginBottom: '0.75rem',
+  padding: '0.75rem',
+  background: 'var(--mood-bg-alt)',
+  border: '2px solid var(--mood-heading)',
+  borderRadius: '0.375rem',
+  fontSize: '0.875rem',
+  color: 'var(--mood-heading)',
+  fontWeight: 500,
+}
+
+export const optionListStyle: CSSProperties = {
+  listStyle: 'none',
+  padding: 0,
+  margin: 0,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '0.75rem',
+}
+
+// Only for screen readers and the keyboard
+export const hiddenStyle: CSSProperties = {
+  position: 'absolute',
+  width: '1px',
+  height: '1px',
+  padding: 0,
+  margin: '-1px',
+  overflow: 'hidden',
+  clip: 'rect(0,0,0,0)',
+  whiteSpace: 'nowrap',
+  borderWidth: 0,
 }
 
 export const primaryBtnStyle: CSSProperties = {

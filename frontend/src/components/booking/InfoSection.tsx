@@ -1,78 +1,23 @@
-'use client'
-
-import { useEffect, useRef, useState } from 'react'
-import { formatJaDate, formatTimeRange } from '@/lib/booking/dates'
-import { formatPrice, formatDuration } from '@/lib/salon/format'
+import type { Ref } from 'react'
 import {
-  CUSTOMER_FIELDS,
-  FIELD_MESSAGES,
   MAX_NOTE_LENGTH,
   noteLength,
-  validateCustomer,
   type CustomerErrors,
   type CustomerField,
   type CustomerForm,
 } from '@/lib/booking/customer'
-import type { MenuInfo } from './MenuStep'
-import type { SelectedSlot } from './TimeStep'
-import { fixedBarStyle, headingStyle, linkBtnStyle, primaryBtnStyle } from './parts'
+import { hiddenStyle } from './parts'
 
 type Props = {
-  selectedSlot: SelectedSlot
-  totalMinutes: number
-  totalPrice: number
-  selectedMenus: MenuInfo[]
+  formRef: Ref<HTMLFormElement>
   form: CustomerForm
-  rejectedFields: CustomerField[]
+  errors: CustomerErrors
   onChange: (patch: Partial<CustomerForm>) => void
-  onChangeTime: () => void
-  onNext: () => void
+  onFocus: () => void
+  onSubmit: () => void
 }
 
-export default function InfoStep({
-  selectedSlot,
-  totalMinutes,
-  totalPrice,
-  selectedMenus,
-  form,
-  rejectedFields,
-  onChange,
-  onChangeTime,
-  onNext,
-}: Props) {
-  const [errors, setErrors] = useState<CustomerErrors>(() =>
-    Object.fromEntries(rejectedFields.map((f) => [f, FIELD_MESSAGES[f]])),
-  )
-  const formRef = useRef<HTMLFormElement>(null)
-
-  function focusFirst(fields: CustomerErrors) {
-    const first = CUSTOMER_FIELDS.find((f) => fields[f])
-    if (first) formRef.current?.querySelector<HTMLElement>(`[name="${first}"]`)?.focus()
-  }
-
-  useEffect(() => {
-    focusFirst(errors)
-    // only for the fields rejected by the API, when the screen opens
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  function change(patch: Partial<CustomerForm>) {
-    onChange(patch)
-    setErrors((prev) => {
-      const next = { ...prev }
-      for (const field of Object.keys(patch) as CustomerField[]) delete next[field]
-      return next
-    })
-  }
-
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
-    const { normalized, errors: found } = validateCustomer(form)
-    setErrors(found)
-    if (normalized) onNext()
-    else focusFirst(found)
-  }
-
+export default function InfoSection({ formRef, form, errors, onChange, onFocus, onSubmit }: Props) {
   // Attributes shared by all text fields
   function field(name: 'sei' | 'mei' | 'phone' | 'email' | 'requestNote') {
     return {
@@ -80,7 +25,7 @@ export default function InfoStep({
       name,
       value: form[name],
       onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-        change({ [name]: e.target.value }),
+        onChange({ [name]: e.target.value }),
       'aria-invalid': !!errors[name],
       'aria-describedby': errors[name] ? `err-${name}` : undefined,
       className:
@@ -90,27 +35,18 @@ export default function InfoStep({
   }
 
   const noteLen = noteLength(form.requestNote)
-  const menuNames = selectedMenus.map((m) => m.name).join('、')
 
   return (
-    <>
-      <h1 style={headingStyle}>お客様情報を入力してください</h1>
-
-      <div style={{ marginBottom: '1.25rem', fontSize: '0.875rem', color: 'var(--mood-fg)' }}>
-        <div style={{ fontWeight: 500, color: 'var(--mood-heading)', marginBottom: '0.125rem' }}>
-          {formatJaDate(selectedSlot.date, selectedSlot.weekday)}
-          {formatTimeRange(selectedSlot.time, totalMinutes)}
-        </div>
-        <div>
-          {menuNames}　{formatDuration(totalMinutes)}　{formatPrice(totalPrice)}
-        </div>
-        <button type="button" onClick={onChangeTime} style={linkBtnStyle}>
-          日時を変える
-        </button>
-      </div>
-
-      {/* Enter is left to the browser, which ignores it while Japanese text is being converted */}
-      <form ref={formRef} onSubmit={handleSubmit} noValidate>
+    // Enter is left to the browser, which ignores it while Japanese text is being converted
+    <form
+      ref={formRef}
+      onFocus={onFocus}
+      onSubmit={(e) => {
+        e.preventDefault()
+        onSubmit()
+      }}
+      noValidate
+    >
         <div className="grid gap-x-4 sm:grid-cols-2">
           <Field name="sei" label="セイ" error={errors.sei}>
             <input {...field('sei')} type="text" placeholder="ヤマダ" autoComplete="off" required />
@@ -149,7 +85,7 @@ export default function InfoStep({
           ]}
           value={form.contactMethod}
           error={errors.contactMethod}
-          onChange={(contactMethod) => change({ contactMethod })}
+          onChange={(contactMethod) => onChange({ contactMethod })}
         />
 
         <RadioGroup
@@ -161,7 +97,7 @@ export default function InfoStep({
           ]}
           value={form.visitType}
           error={errors.visitType}
-          onChange={(visitType) => change({ visitType })}
+          onChange={(visitType) => onChange({ visitType })}
         />
 
         <Field name="requestNote" label="ご要望" optional error={errors.requestNote}>
@@ -181,15 +117,9 @@ export default function InfoStep({
           </div>
         </Field>
 
-        <div style={fixedBarStyle}>
-          <div style={{ maxWidth: '48rem', margin: '0 auto' }}>
-            <button type="submit" style={primaryBtnStyle}>
-              確認する
-            </button>
-          </div>
-        </div>
+        {/* Without it, Enter would do nothing. The one to see is in the fixed bar. */}
+        <button type="submit" tabIndex={-1} aria-hidden style={hiddenStyle} />
       </form>
-    </>
   )
 }
 
