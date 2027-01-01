@@ -1,7 +1,7 @@
 import "@/styles/salon-lp.css"
 import Image from "next/image"
 import type { SiteInfo, SiteContent, PublicSalonImages } from "@/types/site-content"
-import { fontVariables } from "@/lib/salon/fonts"
+import "@/lib/salon/fonts"
 import SalonHeader from "@/components/salon/shared/SalonHeader"
 import StickyBookingBar from "@/components/salon/shared/StickyBookingBar"
 import HamburgerMenu from "@/components/salon/shared/HamburgerMenu"
@@ -93,7 +93,7 @@ export default function TrustTemplatePage({ siteInfo, sections, images, mood }: 
 
   return (
     <div
-      className={`salon-lp ${moodClass} ${fontVariables()} pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:pb-0`}
+      className={`salon-lp ${moodClass} pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:pb-0`}
     >
       {voiceBg && (
         <div

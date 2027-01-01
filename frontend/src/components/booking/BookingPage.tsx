@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import '@/styles/salon-lp.css'
-import { fontVariables } from '@/lib/salon/fonts'
+import '@/lib/salon/fonts'
 import { moodToClass } from '@/lib/salon/mood'
 import { formatPrice, formatDuration } from '@/lib/salon/format'
 import {
@@ -535,7 +535,7 @@ export default function BookingPage({
   return (
     <div
       ref={pageRef}
-      className={`salon-lp ${moodToClass(mood)} ${fontVariables()}`}
+      className={`salon-lp ${moodToClass(mood)}`}
       style={{
         paddingTop: 'var(--demo-banner-h, 0px)',
         minHeight: '100vh',

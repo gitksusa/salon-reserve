@@ -1,26 +1,6 @@
-import { Shippori_Mincho, Dancing_Script, Prata } from 'next/font/google'
-
-export const mincho = Shippori_Mincho({
-  subsets: ['latin'],
-  weight: ['400', '500'],
-  variable: '--font-mincho',
-  display: 'swap',
-})
-
-export const dancing = Dancing_Script({
-  subsets: ['latin'],
-  weight: ['400'],
-  variable: '--font-dancing',
-  display: 'swap',
-})
-
-export const prata = Prata({
-  subsets: ['latin'],
-  weight: ['400'],
-  variable: '--font-prata',
-  display: 'swap',
-})
-
-export function fontVariables(): string {
-  return `${mincho.variable} ${dancing.variable} ${prata.variable}`
-}
+// The fonts of the HP and the booking page. They come with npm, so that a build does not
+// depend on another site. The browser loads only the parts that a page needs.
+import '@fontsource/shippori-mincho/400.css'
+import '@fontsource/shippori-mincho/500.css'
+import '@fontsource/prata/400.css'
+import '@fontsource/dancing-script/400.css'
