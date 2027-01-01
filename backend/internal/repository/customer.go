@@ -47,7 +47,7 @@ func (r *postgresCustomerRepository) SearchCustomers(ctx context.Context, tenant
 		args = append(args, containsPattern(search.Phone))
 	case search.NameKana != "":
 		// Spaces are ignored, including the full-width one
-		where = `AND (translate(c.name_kana, ' 　', '') LIKE $4 OR translate(c.name, ' 　', '') LIKE $5)`
+		where = `AND (translate(c.name_kana, ' 　', '') LIKE $4 OR translate(normalize(c.name, NFKC), ' ', '') LIKE $5)`
 		args = append(args, containsPattern(search.NameKana), containsPattern(search.Name))
 	}
 

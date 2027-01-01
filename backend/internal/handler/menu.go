@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -18,7 +19,13 @@ import (
 	"github.com/gitksusa/salon-reserve/backend/internal/repository"
 )
 
-var menuFields = []string{"name", "description", "price", "durationMinutes", "isActive"}
+var (
+	menuFields     = []string{"name", "description", "price", "durationMinutes", "isActive"}
+	menuEditFields = append([]string{"updatedAt"}, menuFields...)
+)
+
+// maxPrice is the limit for one menu or one item.
+const maxPrice = 1_000_000
 
 type MenuHandler struct {
 	repo repository.MenuRepository
@@ -45,7 +52,7 @@ func (h *MenuHandler) CreateMenu(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
-	input, fieldErrs, structErr := validateMenuRequest(c.Request)
+	input, fieldErrs, structErr := validateMenuRequest(c.Request, menuFields)
 	if structErr != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "fields": []string{}})
 		return
@@ -75,7 +82,7 @@ func (h *MenuHandler) UpdateMenu(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
-	input, fieldErrs, structErr := validateMenuRequest(c.Request)
+	input, fieldErrs, structErr := validateMenuRequest(c.Request, menuEditFields)
 	if structErr != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "fields": []string{}})
 		return
@@ -97,6 +104,8 @@ func (h *MenuHandler) handleMenuErr(c *gin.Context, tenantID, op string, err err
 	switch {
 	case errors.Is(err, repository.ErrTooManyMenus):
 		c.JSON(http.StatusConflict, gin.H{"error": "too many menus"})
+	case errors.Is(err, repository.ErrVersionConflict):
+		c.JSON(http.StatusConflict, gin.H{"error": "version conflict"})
 	case errors.Is(err, repository.ErrNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 	case errors.Is(err, repository.ErrBusy):
@@ -107,18 +116,25 @@ func (h *MenuHandler) handleMenuErr(c *gin.Context, tenantID, op string, err err
 	}
 }
 
-// validateMenuRequest parses and validates the menu request body.
+// validateMenuRequest parses and validates the menu request body. allowed is
+// menuFields, or menuEditFields for an update, which also needs "updatedAt".
 // Returns (input, nil, nil) on success.
 // Returns (nil, fieldErrors, nil) on field validation failure.
 // Returns (nil, nil, err) on structural error.
-func validateMenuRequest(r *http.Request) (*model.MenuInput, []string, error) {
-	raw, err := readJSONBody(r, menuFields)
+func validateMenuRequest(r *http.Request, allowed []string) (*model.MenuInput, []string, error) {
+	raw, err := readJSONBody(r, allowed)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	var fields []string
 	input := &model.MenuInput{}
+
+	if slices.Contains(allowed, "updatedAt") {
+		if raw["updatedAt"] == nil || json.Unmarshal(raw["updatedAt"], &input.UpdatedAt) != nil {
+			fields = append(fields, "updatedAt")
+		}
+	}
 
 	if name, ok := parseMenuName(raw["name"]); ok {
 		input.Name = name
@@ -201,6 +217,10 @@ func parseMenuDescription(raw json.RawMessage) (*string, bool) {
 }
 
 func parseMenuPrice(raw json.RawMessage) (int, bool) {
+	return parsePriceUpTo(raw, maxPrice)
+}
+
+func parsePriceUpTo(raw json.RawMessage, limit int) (int, bool) {
 	if raw == nil {
 		return 0, false
 	}
@@ -208,7 +228,7 @@ func parseMenuPrice(raw json.RawMessage) (int, bool) {
 	if err := json.Unmarshal(raw, &n); err != nil {
 		return 0, false
 	}
-	if n < 0 || n > 1_000_000 {
+	if n < 0 || n > limit {
 		return 0, false
 	}
 	return n, true

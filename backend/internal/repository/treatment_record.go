@@ -20,7 +20,7 @@ func updatedAtSQL(alias string) string {
 var treatmentRecordCols = `tr.id, to_char(tr.visited_on, 'YYYY-MM-DD'), tr.staff_id, s.name, tr.total_price,
 	tr.content, tr.note, r.request_note, tr.reservation_id, ` + updatedAtSQL("tr") + `,
 	to_char(r.start_at AT TIME ZONE 'Asia/Tokyo', 'HH24:MI'),
-	to_char(r.end_at AT TIME ZONE 'Asia/Tokyo', 'HH24:MI')`
+	to_char(r.end_at AT TIME ZONE 'Asia/Tokyo', 'HH24:MI'), r.version`
 
 const treatmentRecordFrom = `FROM treatment_records tr
 JOIN staff s ON s.tenant_id = tr.tenant_id AND s.id = tr.staff_id
@@ -32,7 +32,7 @@ func scanRecord(row interface{ Scan(dest ...any) error }) (model.TreatmentRecord
 	err := row.Scan(
 		&rec.ID, &rec.VisitedOn, &rec.StaffID, &rec.StaffName, &rec.TotalPrice,
 		&rec.Content, &rec.Note, &rec.RequestNote, &rec.ReservationID, &rec.UpdatedAt,
-		&rec.StartTime, &rec.EndTime,
+		&rec.StartTime, &rec.EndTime, &rec.ReservationVersion,
 	)
 	return rec, err
 }
@@ -201,6 +201,16 @@ func (r *postgresTreatmentRecordRepository) UpdateTreatmentRecord(ctx context.Co
 			SET staff_id = $3, total_price = $4, content = $5, note = $6, updated_at = clock_timestamp()
 			WHERE tenant_id = $1 AND id = $2
 		`, tenantID, recordID, input.StaffID, input.TotalPrice, input.Content, input.Note); err != nil {
+			return err
+		}
+
+		// "Undo the visit" deletes this record, so a screen that was opened before this
+		// change must not be able to do it.
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE reservations r SET version = r.version + 1, updated_at = now()
+			FROM treatment_records tr
+			WHERE tr.tenant_id = $1 AND tr.id = $2 AND r.tenant_id = tr.tenant_id AND r.id = tr.reservation_id
+		`, tenantID, recordID); err != nil {
 			return err
 		}
 

@@ -111,7 +111,7 @@ func TestTreatmentRecord_UpdateAllFields(t *testing.T) {
 	assert.Equal(t, model.TreatmentRecord{
 		ID: otherRecID, VisitedOn: "2027-01-07", StaffID: e.staffID, StaffName: "スタッフ", TotalPrice: detail.Records[1].TotalPrice,
 		ReservationID: detail.Records[1].ReservationID, UpdatedAt: detail.Records[1].UpdatedAt,
-		StartTime: sp("10:00"), EndTime: sp("11:00"),
+		StartTime: sp("10:00"), EndTime: sp("11:00"), ReservationVersion: ip(2),
 		Items: []model.TreatmentRecordItem{{MenuID: &e.menuID, Name: "ほかの記録", Price: 5500, DurationMinutes: ip(60)}},
 	}, detail.Records[1])
 
@@ -123,7 +123,8 @@ func TestTreatmentRecord_UpdateAllFields(t *testing.T) {
 	).Scan(&origItems))
 	assert.Equal(t, "もとのメニュー", origItems)
 
-	assert.Equal(t, "completed/2", e.state(t, resvID))
+	assert.Equal(t, "completed/3", e.state(t, resvID))
+	assert.Equal(t, ip(3), rec.ReservationVersion)
 	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM reservations WHERE id = $1 AND total_price = 9900 AND staff_id = $2`, resvID, e.staffID))
 
 	// what is left out becomes empty
@@ -183,7 +184,7 @@ func TestTreatmentRecord_Validation(t *testing.T) {
 		bad   []any
 	}{
 		{"staffId", []any{strings.ToUpper(e.staffID)}, []any{"(none)", nil, "", "x", 1}},
-		{"totalPrice", []any{"(none)", nil, 0, 1_000_000}, []any{-1, 1_000_001, 1.5, "100"}},
+		{"totalPrice", []any{"(none)", nil, 0, 20_000_000}, []any{-1, 20_000_001, 1.5, "100"}},
 		{"content", []any{"(none)", nil, "", text(2000), " " + text(2000) + "\n", "a\n\tb"}, []any{text(2001), "a\x00b", "a\rb", 1}},
 		{"note", []any{"(none)", nil, "", text(2000)}, []any{text(2001), "a\x07b"}},
 		{"updatedAt", nil, []any{nil, 1}},
@@ -409,6 +410,31 @@ func TestTreatmentRecord_ChangedByOthers(t *testing.T) {
 
 	// The answer to a save is enough to save again
 	decodeTreatmentRecord(t, e.updateRecord(t, cr, recID, map[string]any{"staffId": e.staffID, "updatedAt": saved.UpdatedAt, "items": []any{}}))
+}
+
+// "Undo the visit" deletes the record. From a screen that was opened before
+// someone else wrote into the record, it must not.
+func TestTreatmentRecord_ReopenAfterChange(t *testing.T) {
+	e := newAdminResvEnv(t)
+	resvID := e.book(t, jan(8, 10, 0))
+	otherID := e.book(t, jan(8, 12, 0))
+	r := e.router(jan(8, 12, 0), false)
+	cr := newCustomerRouter(t, e, jan(8, 12, 0), false)
+	opened := decodeAdminResv(t, e.post(t, r, resvID, "complete", 1))
+
+	saved := decodeTreatmentRecord(t, e.updateRecord(t, cr, *opened.TreatmentRecordID, map[string]any{
+		"staffId": e.staffID, "content": "ほかの人が書いた内容", "items": []any{}}))
+
+	w := e.post(t, r, resvID, "reopen", opened.Version)
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.JSONEq(t, `{"error":"version conflict"}`, w.Body.String())
+	assert.Equal(t, saved, decodeCustomer(t, doGetCustomer(t, cr, "shop", e.token, e.customerID)).Records[0])
+	assert.Equal(t, "confirmed/1", e.state(t, otherID))
+
+	// The answer to the save is enough to undo the visit
+	require.NotNil(t, saved.ReservationVersion)
+	decodeAdminResv(t, e.post(t, r, resvID, "reopen", *saved.ReservationVersion))
+	assert.Equal(t, 0, e.count(t, `SELECT count(*) FROM treatment_records WHERE deleted_at IS NULL`))
 }
 
 // Reading while someone saves must not mix the old record with the new items.
