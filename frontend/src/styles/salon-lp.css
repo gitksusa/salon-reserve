@@ -46,9 +46,9 @@
   --mood-bg-dark:     #5c3818;
   --mood-bg-dark-fg:  #ffffff;
 
-  --font-heading:   var(--font-mincho), "Hiragino Mincho ProN", "Yu Mincho", serif;
-  --font-display:   var(--font-prata), "Garamond", "Times New Roman", serif;
-  --font-script:    var(--font-dancing), "Snell Roundhand", cursive;
+  --font-heading:   "Shippori Mincho", "Hiragino Mincho ProN", "Yu Mincho", serif;
+  --font-display:   "Prata", "Garamond", "Times New Roman", serif;
+  --font-script:    "Dancing Script", "Snell Roundhand", cursive;
 
   h1, h2, h3 { font-family: var(--font-heading); }
 

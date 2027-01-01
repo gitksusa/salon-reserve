@@ -11,7 +11,10 @@
   "dependencies": {
     "react": "19.1.0",
     "react-dom": "19.1.0",
-    "next": "15.5.31"
+    "next": "15.5.31",
+    "@fontsource/dancing-script": "6.0.2",
+    "@fontsource/prata": "6.0.1",
+    "@fontsource/shippori-mincho": "6.0.1"
   },
   "overrides": {
     "postcss": "^8.5.23"
