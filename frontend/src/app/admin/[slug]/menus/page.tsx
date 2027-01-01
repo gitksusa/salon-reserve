@@ -7,6 +7,7 @@ import { type AdminMenu, listMenus } from '@/lib/admin/api'
 import { formatDuration, formatPrice } from '@/lib/salon/format'
 import { LIST, RowArrow, SecondaryButton, Skeleton } from '@/components/admin/ui'
 import { MenuForm } from '@/components/admin/MenuForm'
+import { useCloseOnBlank } from '@/components/admin/useCloseOnBlank'
 import { useReturnToRow } from '@/components/admin/useReturnToRow'
 
 function ListSkeleton() {
@@ -23,6 +24,10 @@ function ListSkeleton() {
     </div>
   )
 }
+
+// On a wide list the heading and every row use the same columns, so that they line up
+const COLUMNS =
+  '@2xl:grid @2xl:grid-cols-[minmax(0,3fr)_minmax(0,4fr)_8rem_5rem_4rem] @2xl:items-center @2xl:gap-x-4'
 
 function Menus() {
   const { slug } = useParams<{ slug: string }>()
@@ -58,7 +63,14 @@ function Menus() {
     return () => requestRef.current?.abort()
   }, [load])
 
-  useReturnToRow(selectedMenu, true)
+  useReturnToRow(selectedMenu)
+
+  const isNew = selectedMenu === 'new'
+  const openedMenu = menus?.find((m) => m.id === selectedMenu)
+  // Until the list is loaded there is nothing else to show
+  const isListHidden = isNew || (selectedMenu !== null && menus !== null)
+
+  useCloseOnBlank(selectedMenu !== null ? pathname : null)
 
   // After a new menu was added, its own form opens and still shows the message
   useEffect(() => {
@@ -81,114 +93,124 @@ function Menus() {
     if (selectedMenu !== menu.id) router.replace(`${pathname}?menu=${menu.id}`, { scroll: false })
   }
 
-  const isNew = selectedMenu === 'new'
-  const openedMenu = menus?.find((m) => m.id === selectedMenu)
-  // Until the list is loaded there is nothing else to show
-  const isListHidden = isNew || (selectedMenu !== null && menus !== null)
-
   return (
     // Below lg only one column is visible. The list is hidden, not removed, so that it
     // does not load again.
-    <div className="lg:flex lg:gap-6">
+    <div>
       {/* Always present and visible, so that screen readers notice the new text */}
       <div role="status" className="sr-only">
         {savedId && '保存しました。'}
       </div>
 
-      <div className={`min-w-0 lg:w-88 lg:shrink-0 ${isListHidden ? 'max-lg:hidden' : ''}`}>
-        <div className="flex items-center justify-between mb-6">
-          <h2 className="text-xl font-semibold text-gray-800">メニュー</h2>
-          <Link
-            id="row-link-new"
-            href={`${pathname}?menu=new`}
-            scroll={false}
-            aria-current={isNew ? 'true' : undefined}
-            className="min-h-[44px] inline-flex items-center bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-5 rounded transition-colors"
-          >
-            メニューを追加
-          </Link>
-        </div>
-
-        {loading && menus === null && <ListSkeleton />}
-
-        {!loading && loadError && (
-          <div className="space-y-2">
-            <p className="text-sm text-gray-700">メニューを取得できませんでした。</p>
-            <SecondaryButton onClick={load}>もう一度試す</SecondaryButton>
-          </div>
-        )}
-
-        {!loadError && menus !== null && menus.length === 0 && (
-          <p className="text-sm text-gray-500">メニューはまだありません。</p>
-        )}
-
-        {!loadError && menus !== null && menus.length > 0 && (
-          <ul className={LIST}>
-            {menus.map((menu) => {
-              const isSelected = menu.id === selectedMenu
-              return (
-                <li
-                  key={menu.id}
-                  className={`relative text-sm text-gray-700 ${
-                    isSelected ? 'bg-blue-50' : menu.isActive ? 'bg-white hover:bg-gray-50' : 'bg-gray-100'
-                  }`}
-                >
-                  <Link
-                    id={`row-link-${menu.id}`}
-                    href={`${pathname}?menu=${menu.id}`}
-                    scroll={false}
-                    aria-current={isSelected ? 'true' : undefined}
-                    className="block break-words py-3 pl-4 pr-10"
-                  >
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-medium text-gray-800 text-sm break-words min-w-0">{menu.name}</span>
-                      {!menu.isActive && (
-                        <span className="text-xs px-1.5 py-0.5 rounded bg-gray-600 text-white">停止中</span>
-                      )}
-                    </div>
-                    {menu.description && (
-                      <p className="text-xs text-gray-500 mt-1 whitespace-pre-wrap">{menu.description}</p>
-                    )}
-                    <p className="text-xs text-gray-600 mt-1">
-                      {formatPrice(menu.price)}　{formatDuration(menu.durationMinutes)}
-                    </p>
-                  </Link>
-                  <RowArrow />
-                </li>
-              )
-            })}
-          </ul>
-        )}
+      <div className={`flex items-center justify-between mb-4 ${isListHidden ? 'max-lg:hidden' : ''}`}>
+        <h2 className="text-xl font-semibold text-gray-800">メニュー</h2>
+        <Link
+          id="row-link-new"
+          href={`${pathname}?menu=new`}
+          scroll={false}
+          aria-current={isNew ? 'true' : undefined}
+          className="min-h-[44px] inline-flex items-center bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-5 rounded-full transition-colors"
+        >
+          メニューを追加
+        </Link>
       </div>
 
-      {(isNew || openedMenu) && (
-        <MenuForm
-          key={selectedMenu}
-          slug={slug}
-          menu={openedMenu ?? null}
-          listHref={pathname}
-          isSaved={savedId === selectedMenu}
-          onChange={() => setSavedId(null)}
-          onSaved={handleSaved}
-        />
-      )}
+      <div className="lg:flex lg:gap-6">
+        <div className={`min-w-0 ${isListHidden ? 'max-lg:hidden' : ''} ${selectedMenu !== null ? 'lg:w-72 lg:shrink-0' : 'flex-1'}`}>
+          {loading && menus === null && <ListSkeleton />}
 
-      {selectedMenu && !isNew && menus && !openedMenu && (
-        <div className="min-w-0 flex-1">
-          <p className="text-sm text-gray-700">メニューが見つかりませんでした。</p>
-          <Link
-            href={pathname}
-            scroll={false}
-            className="min-h-[44px] inline-flex items-center text-sm text-blue-600 hover:text-blue-800 underline"
-          >
-            メニューの一覧へ
-          </Link>
+          {!loading && loadError && (
+            <div className="space-y-2">
+              <p className="text-sm text-gray-700">メニューを取得できませんでした。</p>
+              <SecondaryButton onClick={load}>もう一度試す</SecondaryButton>
+            </div>
+          )}
+
+          {!loadError && menus !== null && menus.length === 0 && (
+            <p className="text-sm text-gray-500">メニューはまだありません。</p>
+          )}
+
+          {!loadError && menus !== null && menus.length > 0 && (
+            <div className="@container">
+              <div
+                aria-hidden
+                className={`hidden border-t border-gray-200 bg-gray-50 py-2 pl-4 pr-10 text-xs text-gray-500 ${COLUMNS}`}
+              >
+                <span>メニュー名</span>
+                <span>説明</span>
+                <span className="text-right">料金</span>
+                <span className="text-right">時間</span>
+                <span>WEB予約</span>
+              </div>
+              <ul className={LIST}>
+                {menus.map((menu) => {
+                  const isSelected = menu.id === selectedMenu
+                  return (
+                    <li
+                      key={menu.id}
+                      className={`relative text-sm text-gray-700 ${
+                        isSelected ? 'bg-blue-50' : menu.isActive ? 'bg-white hover:bg-gray-50' : 'bg-gray-100'
+                      }`}
+                    >
+                      <Link
+                        id={`row-link-${menu.id}`}
+                        href={`${pathname}?menu=${menu.id}`}
+                        scroll={false}
+                        aria-current={isSelected ? 'true' : undefined}
+                        className={`block break-words py-3 pl-4 pr-10 @2xl:min-h-13 @2xl:py-2 ${COLUMNS}`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="min-w-0 font-medium text-gray-800">{menu.name}</span>
+                          {!menu.isActive && (
+                            <span className="rounded bg-gray-600 px-1.5 py-0.5 text-xs text-white @2xl:hidden">停止中</span>
+                          )}
+                        </div>
+                        <p className="mt-1 whitespace-pre-wrap text-xs text-gray-500 empty:mt-0 @2xl:mt-0 @2xl:line-clamp-2">
+                          {menu.description}
+                        </p>
+                        {/* One line on a narrow list, two columns on a wide one */}
+                        <div className="mt-1 text-xs text-gray-600 @2xl:contents @2xl:text-sm">
+                          <span className="@2xl:text-right">{formatPrice(menu.price)}</span>
+                          <span className="ml-3 @2xl:ml-0 @2xl:text-right">{formatDuration(menu.durationMinutes)}</span>
+                        </div>
+                        <span className={`hidden @2xl:inline ${menu.isActive ? 'text-green-700' : 'text-gray-500'}`}>
+                          {menu.isActive ? '受付中' : '停止中'}
+                        </span>
+                      </Link>
+                      <RowArrow />
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          )}
         </div>
-      )}
 
-      {selectedMenu === null && menus !== null && menus.length > 0 && (
-        <p className="hidden lg:block text-sm text-gray-500">メニューを選んでください。</p>
-      )}
+        {(isNew || openedMenu) && (
+          <MenuForm
+            key={selectedMenu}
+            slug={slug}
+            menu={openedMenu ?? null}
+            listHref={pathname}
+            isSaved={savedId === selectedMenu}
+            onChange={() => setSavedId(null)}
+            onSaved={handleSaved}
+          />
+        )}
+
+        {selectedMenu && !isNew && menus && !openedMenu && (
+          <div data-keep className="min-w-0 flex-1">
+            <p className="text-sm text-gray-700">メニューが見つかりませんでした。</p>
+            <Link
+              href={pathname}
+              scroll={false}
+              className="min-h-[44px] inline-flex items-center text-sm text-blue-600 hover:text-blue-800 underline"
+            >
+              メニューの一覧へ
+            </Link>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

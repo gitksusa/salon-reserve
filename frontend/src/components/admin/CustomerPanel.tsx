@@ -11,7 +11,7 @@ import {
 } from '@/lib/admin/api'
 import { formatJaDate, formatJaYearDate, weekdayFromDate } from '@/lib/booking/dates'
 import { formatDuration, formatPrice } from '@/lib/salon/format'
-import { LIST, PANEL, SecondaryButton, Skeleton } from '@/components/admin/ui'
+import { CloseLink, LIST, PANEL, SecondaryButton, Skeleton } from '@/components/admin/ui'
 import { CustomerForm } from '@/components/admin/CustomerForm'
 import { RecordForm } from '@/components/admin/RecordForm'
 import { useIsOpenRef } from '@/components/admin/useIsOpenRef'
@@ -111,6 +111,7 @@ type CustomerPanelProps = {
   slug: string
   customerId: string
   backLink: ReactNode
+  closeHref: string
   customerHref: (id: string) => string
   focusName?: boolean // when it is loaded
   // The record that was just made by "来店完了にする"
@@ -126,6 +127,7 @@ export function CustomerPanel({
   slug,
   customerId,
   backLink,
+  closeHref,
   customerHref,
   focusName = false,
   newRecordId,
@@ -215,11 +217,14 @@ export function CustomerPanel({
 
   if (errorStatus !== null) {
     return (
-      <div className="space-y-2">
+      <div data-keep className={`min-w-0 flex-1 space-y-2 ${PANEL}`}>
         {backLink}
-        <p className="text-sm text-gray-700">
-          {errorStatus === 404 ? 'お客様が見つかりませんでした。' : '顧客を取得できませんでした。'}
-        </p>
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-sm text-gray-700">
+            {errorStatus === 404 ? 'お客様が見つかりませんでした。' : '顧客を取得できませんでした。'}
+          </p>
+          <CloseLink href={closeHref} />
+        </div>
         {errorStatus !== 404 && (
           <SecondaryButton type="button" onClick={load}>
             もう一度試す
@@ -230,9 +235,9 @@ export function CustomerPanel({
   }
   if (!detail) {
     return (
-      <div className="min-w-0 flex-1">
+      <div data-keep className={`min-w-0 flex-1 ${PANEL}`}>
         {backLink}
-        <PanelSkeleton />
+        <PanelSkeleton closeHref={closeHref} />
       </div>
     )
   }
@@ -242,7 +247,7 @@ export function CustomerPanel({
   const editingRecord = records.find((r) => r.id === editingId)
 
   return (
-    <div className="min-w-0 flex-1 xl:flex xl:gap-6 xl:items-start">
+    <div data-keep className="min-w-0 flex-1 xl:flex xl:gap-6 xl:items-start">
       {/* Always present and visible, so that screen readers notice the new text */}
       <div role="status" className="sr-only">
         {customerSaved && '基本情報を保存しました。'}
@@ -256,10 +261,12 @@ export function CustomerPanel({
       >
         <div>
           {backLink}
-          <h2
-            ref={nameRef} tabIndex={-1} className="text-xl font-semibold text-gray-800">
-            {customer.nameKana} 様
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 ref={nameRef} tabIndex={-1} className="text-xl font-semibold text-gray-800">
+              {customer.nameKana} 様
+            </h2>
+            <CloseLink href={closeHref} />
+          </div>
         </div>
 
         {samePhone.length > 0 && (
@@ -289,7 +296,7 @@ export function CustomerPanel({
               onCancel={() => closeCustomerForm(false)}
             />
           ) : (
-            <div className="border border-gray-200 rounded-lg px-4 py-4 bg-white text-sm text-gray-700">
+            <div className="bg-gray-50 rounded-xl px-4 py-4 text-sm text-gray-700">
               <div className="flex items-center justify-between gap-4 mb-2">
                 <h3 className="font-semibold text-gray-800">基本情報</h3>
                 <div className="flex shrink-0 items-center gap-3">
@@ -413,12 +420,15 @@ export function CustomerPanel({
 }
 
 // The same shape as a customer without reservations and records
-function PanelSkeleton() {
+function PanelSkeleton({ closeHref }: { closeHref: string }) {
   return (
     <div role="status" className="space-y-6">
       <span className="sr-only">読み込み中...</span>
-      <Skeleton className="h-7 w-48" />
-      <div className="border border-gray-200 rounded-lg px-4 py-4 bg-white">
+      <div className="flex min-h-7 items-center justify-between gap-2">
+        <Skeleton className="h-7 w-48" />
+        <CloseLink href={closeHref} />
+      </div>
+      <div className="bg-gray-50 rounded-xl px-4 py-4">
         <div className="mb-2 flex h-11 items-center">
           <Skeleton className="h-5 w-16" />
         </div>

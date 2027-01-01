@@ -241,7 +241,7 @@ export function RecordForm({ slug, record, staff, menus, onSaved, onCancel }: Re
   }
 
   return (
-    <div ref={boxRef} className="border border-gray-200 rounded-lg px-4 py-4 bg-white space-y-4">
+    <div ref={boxRef} className="border border-gray-200 rounded-xl px-4 py-4 bg-white space-y-4">
       <h4 ref={headingRef} tabIndex={-1} className="font-medium text-gray-800 text-sm">
         {jaDate(record.visitedOn)}
       </h4>

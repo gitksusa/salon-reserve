@@ -2,19 +2,29 @@
 
 import { useEffect, useRef } from 'react'
 
-// useReturnToRow goes back to the row that was open, when nothing is open any more.
-// openedId is null when nothing is open, and the row's link has the id `row-link-${openedId}`.
-// Unless always is true, this happens only below lg, where the list was hidden.
-export function useReturnToRow(openedId: string | null, always = false) {
+// useReturnToRow handles two cases:
+// - Opening (null → id): at lg+, scrolls the row into view without moving focus.
+// - Closing (id → null): always scrolls and focuses the row (lg: nearest, below: center).
+// Switching from one id to another does nothing.
+export function useReturnToRow(openedId: string | null) {
   const lastRef = useRef<string | null>(null)
 
   useEffect(() => {
     const last = lastRef.current
     lastRef.current = openedId
-    if (openedId || !last) return
-    if (!always && window.matchMedia('(min-width: 1024px)').matches) return
-    const link = document.getElementById(`row-link-${last}`)
-    link?.scrollIntoView({ block: always ? 'nearest' : 'center' })
-    link?.focus({ preventScroll: true })
-  }, [openedId, always])
+
+    const isLg = window.matchMedia('(min-width: 1024px)').matches
+
+    if (last === null && openedId !== null) {
+      if (!isLg) return
+      document.getElementById(`row-link-${openedId}`)?.scrollIntoView({ block: 'nearest' })
+      return
+    }
+
+    if (last !== null && openedId === null) {
+      const link = document.getElementById(`row-link-${last}`)
+      link?.scrollIntoView({ block: isLg ? 'nearest' : 'center' })
+      link?.focus({ preventScroll: true })
+    }
+  }, [openedId])
 }

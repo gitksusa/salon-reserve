@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { type AdminMenu, type MenuBody, createMenu, updateMenu } from '@/lib/admin/api'
 import { normalizeNumeric, isIntegerBetween } from '@/lib/admin/input'
-import { ApiErrorMessage, Field, LOGIN_EXPIRED, PANEL, PrimaryButton, SecondaryButton, inputStyle } from '@/components/admin/ui'
+import { ApiErrorMessage, CloseLink, Field, LOGIN_EXPIRED, PANEL, PrimaryButton, SecondaryButton, inputStyle } from '@/components/admin/ui'
 import { useIsOpenRef } from '@/components/admin/useIsOpenRef'
 import { useLeaveWarning } from '@/components/admin/useLeaveWarning'
 
@@ -164,7 +164,7 @@ export function MenuForm({ slug, menu, listHref, isSaved, onChange, onSaved }: M
   }
 
   return (
-    <div className={`min-w-0 flex-1 ${PANEL}`}>
+    <div data-keep className={`min-w-0 flex-1 ${PANEL}`}>
       <Link
         href={listHref}
         scroll={false}
@@ -173,9 +173,12 @@ export function MenuForm({ slug, menu, listHref, isSaved, onChange, onSaved }: M
         メニューの一覧へ
       </Link>
 
-      <h2 ref={headingRef} tabIndex={-1} className="text-xl font-semibold text-gray-800 mb-4">
-        {title}
-      </h2>
+      <div className="flex items-center justify-between gap-2 mb-4">
+        <h2 ref={headingRef} tabIndex={-1} className="text-xl font-semibold text-gray-800">
+          {title}
+        </h2>
+        <CloseLink href={listHref} />
+      </div>
 
       {menu && (
         <p className="text-sm text-gray-600 bg-blue-50 border border-blue-200 rounded px-3 py-2 mb-4">
@@ -189,7 +192,7 @@ export function MenuForm({ slug, menu, listHref, isSaved, onChange, onSaved }: M
         </div>
       )}
 
-      <form onSubmit={handleSubmit} noValidate className="space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="space-y-4 max-w-[520px]">
         <Field id="menu-field-name" label="メニュー名" required error={fieldErrors.name}>
           <input
             id="menu-field-name"
@@ -284,7 +287,7 @@ export function MenuForm({ slug, menu, listHref, isSaved, onChange, onSaved }: M
             <Link
               href={listHref}
               scroll={false}
-              className="min-h-[44px] inline-flex items-center border border-gray-300 bg-white text-sm font-medium px-5 rounded transition-colors text-gray-700 hover:bg-gray-50"
+              className="min-h-[44px] inline-flex items-center border border-gray-300 bg-white text-sm font-medium px-5 rounded-full transition-colors text-gray-700 hover:bg-gray-50"
             >
               やめる
             </Link>

@@ -1,1 +1,22 @@
 @import "tailwindcss";
+
+/* The colors of the admin pages. The HP and the booking page keep the default ones. */
+.admin {
+  --color-gray-50: #f3f6fb;
+  --color-gray-100: #e9edf5;
+  --color-gray-200: #e3e8f1;
+  --color-gray-300: #c3cddf;
+  --color-gray-400: #8d99b0;
+  --color-gray-500: #55617a;
+  --color-gray-600: #46526b;
+  --color-gray-700: #3a4661;
+  --color-gray-800: #1e2a42;
+  --color-gray-900: #1e2a42;
+  --color-blue-50: #e3edfd;
+  --color-blue-100: #d6e4fb;
+  --color-blue-200: #a9c1f2;
+  --color-blue-400: #6f97e8;
+  --color-blue-600: #2456c7;
+  --color-blue-700: #1b4aa9;
+  --color-blue-800: #173f99;
+}
