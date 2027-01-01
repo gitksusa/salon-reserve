@@ -247,18 +247,22 @@ func TestAdminReservations_Content(t *testing.T) {
 	}, got)
 }
 
-// Without a current name or phone number, what was entered for the booking is shown.
+// The customer's current name and phone number are shown, also when the number was
+// cleared. What was entered for the booking is used only without a customer.
 func TestAdminReservations_EnteredContacts(t *testing.T) {
 	e := newAdminResvEnv(t)
 	r := e.router(jan(5, 9, 0), false)
 	e.book(t, jan(5, 10, 0))
 	shown := func() string {
 		res := e.list(t, r, "").Reservations[0]
+		if res.Phone == nil {
+			return *res.NameKana
+		}
 		return *res.NameKana + "/" + *res.Phone
 	}
 
 	e.exec(t, `UPDATE customers SET name_kana = 'アタラシイ ナマエ', phone_number = NULL WHERE id = $1`, e.customerID)
-	assert.Equal(t, "アタラシイ ナマエ/09012345678", shown())
+	assert.Equal(t, "アタラシイ ナマエ", shown())
 	e.exec(t, `UPDATE customers SET phone_number = '08011112222' WHERE id = $1`, e.customerID)
 	assert.Equal(t, "アタラシイ ナマエ/08011112222", shown())
 	e.exec(t, `UPDATE customers SET deleted_at = now() WHERE id = $1`, e.customerID)

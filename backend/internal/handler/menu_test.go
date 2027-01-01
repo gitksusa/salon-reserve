@@ -5,7 +5,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -109,6 +111,25 @@ func doMenuRequest(t *testing.T, r *gin.Engine, method, path, token string, body
 	}
 	r.ServeHTTP(w, req)
 	return w
+}
+
+// putMenu sends body as someone who has just opened the menu. Give "updatedAt"
+// in body to send something else.
+func putMenu(t *testing.T, db *sql.DB, r *gin.Engine, slug, menuID, token string, body map[string]interface{}) *httptest.ResponseRecorder {
+	t.Helper()
+	sent := map[string]interface{}{"updatedAt": menuUpdatedAt(t, db, menuID)}
+	maps.Copy(sent, body)
+	return doMenuRequest(t, r, "PUT", "/api/admin/tenants/"+slug+"/menus/"+menuID, token, sent)
+}
+
+func menuUpdatedAt(t *testing.T, db *sql.DB, menuID string) string {
+	t.Helper()
+	var at time.Time
+	err := db.QueryRow(`SELECT updated_at FROM menus WHERE id::text = $1`, menuID).Scan(&at)
+	if !errors.Is(err, sql.ErrNoRows) {
+		require.NoError(t, err)
+	}
+	return at.UTC().Format("2006-01-02T15:04:05.000000Z")
 }
 
 func menuBody(name string, desc *string, price, duration int, active bool) map[string]interface{} {
@@ -244,7 +265,7 @@ func TestMenuUpdate(t *testing.T) {
 	body := map[string]interface{}{
 		"name": "新しい名前", "description": newDesc, "price": 5500, "durationMinutes": 60, "isActive": false,
 	}
-	w := doMenuRequest(t, r, "PUT", "/api/admin/tenants/menu-update/menus/"+menuID, token, body)
+	w := putMenu(t, db, r, "menu-update", menuID, token, body)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	var resp struct {
@@ -273,6 +294,50 @@ func TestMenuUpdate(t *testing.T) {
 	var otherPrice int
 	require.NoError(t, db.QueryRow(`SELECT price FROM menus WHERE id = $1`, otherID).Scan(&otherPrice))
 	assert.Equal(t, 2000, otherPrice)
+}
+
+// Someone else saved after the menu was opened: nothing may be overwritten.
+func TestMenuChangedByOthers(t *testing.T) {
+	db := newMenuDB(t)
+	tenantID := setupMenuTenant(t, db, "menu-others")
+	token := newMenuOwner(t, db, tenantID, "owner-others@example.com")
+	menuID := insertMenuRow2(t, db, tenantID, "ワンカラー", 5500, 60, true)
+	r := newMenuRouter(t, db, time.Now)
+	put := func(updatedAt any, body map[string]interface{}) *httptest.ResponseRecorder {
+		body["updatedAt"] = updatedAt
+		return putMenu(t, db, r, "menu-others", menuID, token, body)
+	}
+	decode := func(w *httptest.ResponseRecorder) model.AdminMenu {
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var resp struct{ Menu model.AdminMenu }
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		return resp.Menu
+	}
+
+	var list struct{ Menus []model.AdminMenu }
+	w := doMenuRequest(t, r, "GET", "/api/admin/tenants/menu-others/menus", token, nil)
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list))
+	opened := list.Menus[0].UpdatedAt
+
+	stopped := decode(put(opened, menuBody("ワンカラー", nil, 5500, 60, false)))
+	assert.NotEqual(t, opened, stopped.UpdatedAt)
+
+	desc := "説明だけ直した"
+	w = put(opened, menuBody("ワンカラー", &desc, 5500, 60, true))
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.JSONEq(t, `{"error":"version conflict"}`, w.Body.String())
+	w = doMenuRequest(t, r, "GET", "/api/admin/tenants/menu-others/menus", token, nil)
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list))
+	assert.Equal(t, []model.AdminMenu{stopped}, list.Menus)
+
+	// The answer to a save is enough to save again
+	decode(put(stopped.UpdatedAt, menuBody("ワンカラー", &desc, 5500, 60, true)))
+
+	for _, wrong := range []any{nil, 1} {
+		w = put(wrong, menuBody("ワンカラー", nil, 5500, 60, true))
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.JSONEq(t, `{"error":"invalid request","fields":["updatedAt"]}`, w.Body.String())
+	}
 }
 
 // ---------- test 4: 停止と再開 ----------
@@ -327,7 +392,7 @@ func TestMenuActivation(t *testing.T) {
 	checkPublic(true)
 
 	// 2. 停止
-	w := doMenuRequest(t, r, "PUT", "/api/admin/tenants/menu-activation/menus/"+menuID, token,
+	w := putMenu(t, db, r, "menu-activation", menuID, token,
 		menuBody("ワンカラー", nil, 5500, 60, false))
 	require.Equal(t, http.StatusOK, w.Code)
 
@@ -340,7 +405,7 @@ func TestMenuActivation(t *testing.T) {
 	assert.Contains(t, w2.Body.String(), "menu changed")
 
 	// 5. 再開
-	w = doMenuRequest(t, r, "PUT", "/api/admin/tenants/menu-activation/menus/"+menuID, token,
+	w = putMenu(t, db, r, "menu-activation", menuID, token,
 		menuBody("ワンカラー", nil, 5500, 60, true))
 	require.Equal(t, http.StatusOK, w.Code)
 
@@ -377,7 +442,7 @@ func TestMenuPriceChange(t *testing.T) {
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
 	// 料金と名前を変える
-	w2 := doMenuRequest(t, r, "PUT", "/api/admin/tenants/menu-price/menus/"+menuID, token,
+	w2 := putMenu(t, db, r, "menu-price", menuID, token,
 		menuBody("新しい名前", nil, 9999, 60, true))
 	require.Equal(t, http.StatusOK, w2.Code)
 
@@ -528,7 +593,7 @@ func TestMenuCrossTenant(t *testing.T) {
 	r := newMenuRouter(t, db, time.Now)
 
 	t.Run("他店のメニューIDをPUTすると404", func(t *testing.T) {
-		w := doMenuRequest(t, r, "PUT", "/api/admin/tenants/menu-cross-a/menus/"+menuBID, tokenA,
+		w := putMenu(t, db, r, "menu-cross-a", menuBID, tokenA,
 			menuBody("名前", nil, 1000, 30, true))
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
@@ -543,19 +608,19 @@ func TestMenuCrossTenant(t *testing.T) {
 		delID := insertMenuRow2(t, db, tenantAID, "削除メニュー", 1000, 30, true)
 		_, err := db.Exec(`UPDATE menus SET deleted_at = now() WHERE id = $1`, delID)
 		require.NoError(t, err)
-		w := doMenuRequest(t, r, "PUT", "/api/admin/tenants/menu-cross-a/menus/"+delID, tokenA,
+		w := putMenu(t, db, r, "menu-cross-a", delID, tokenA,
 			menuBody("名前", nil, 1000, 30, true))
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 
 	t.Run("存在しないIDは404", func(t *testing.T) {
-		w := doMenuRequest(t, r, "PUT", "/api/admin/tenants/menu-cross-a/menus/00000000-0000-0000-0000-000000000000", tokenA,
+		w := putMenu(t, db, r, "menu-cross-a", "00000000-0000-0000-0000-000000000000", tokenA,
 			menuBody("名前", nil, 1000, 30, true))
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 
 	t.Run("UUIDでない値は404", func(t *testing.T) {
-		w := doMenuRequest(t, r, "PUT", "/api/admin/tenants/menu-cross-a/menus/not-a-uuid", tokenA,
+		w := putMenu(t, db, r, "menu-cross-a", "not-a-uuid", tokenA,
 			menuBody("名前", nil, 1000, 30, true))
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
@@ -664,7 +729,7 @@ func TestMenuLockTimeout(t *testing.T) {
 	_, err = lockTx.Exec(`SELECT 1 FROM tenant_booking_settings WHERE tenant_id = $1 FOR UPDATE`, tenantID)
 	require.NoError(t, err)
 
-	w := doMenuRequest(t, r, "PUT", "/api/admin/tenants/menu-lock/menus/"+menuID, token,
+	w := putMenu(t, db, r, "menu-lock", menuID, token,
 		menuBody("新名前", nil, 2000, 60, true))
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.JSONEq(t, `{"error":"busy"}`, w.Body.String())
@@ -691,7 +756,7 @@ func TestMenuUpdateWaitsForLock(t *testing.T) {
 
 	done := make(chan *httptest.ResponseRecorder)
 	go func() {
-		done <- doMenuRequest(t, r, "PUT", "/api/admin/tenants/menu-wait/menus/"+menuID, token,
+		done <- putMenu(t, db, r, "menu-wait", menuID, token,
 			menuBody("新名前", nil, 2000, 60, true))
 	}()
 	waitForLock(t, db, "FROM tenant_booking_settings")
@@ -714,6 +779,6 @@ func TestMenuDeadlineDuringUpdate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	_, err = repository.NewMenuRepository(db).UpdateMenu(ctx, tenantID, menuID,
-		model.MenuInput{Name: "新名前", Price: 2000, DurationMinutes: 60, IsActive: true})
+		model.MenuInput{UpdatedAt: menuUpdatedAt(t, db, menuID), Name: "新名前", Price: 2000, DurationMinutes: 60, IsActive: true})
 	assert.ErrorIs(t, err, repository.ErrBusy)
 }

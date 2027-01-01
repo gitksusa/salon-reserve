@@ -136,10 +136,12 @@ type AdminMenu struct {
 	Price           int     `json:"price"`
 	DurationMinutes int     `json:"durationMinutes"`
 	IsActive        bool    `json:"isActive"`
+	UpdatedAt       string  `json:"updatedAt"`
 }
 
 // MenuInput holds validated inputs for menu create and update.
 type MenuInput struct {
+	UpdatedAt       string // of the menu that was opened, only for an update
 	Name            string
 	Description     *string
 	Price           int
@@ -247,19 +249,21 @@ type CustomerDetail struct {
 
 // TreatmentRecord is one treatment record in the customer response.
 type TreatmentRecord struct {
-	ID            string                `json:"id"`
-	VisitedOn     string                `json:"visitedOn"`
-	StaffID       string                `json:"staffId"`
-	StaffName     string                `json:"staffName"`
-	TotalPrice    *int                  `json:"totalPrice"`
-	Content       *string               `json:"content"`
-	Note          *string               `json:"note"`
-	RequestNote   *string               `json:"requestNote"`
-	ReservationID *string               `json:"reservationId"`
-	UpdatedAt     string                `json:"updatedAt"`
-	StartTime     *string               `json:"startTime"`
-	EndTime       *string               `json:"endTime"`
-	Items         []TreatmentRecordItem `json:"items"`
+	ID            string  `json:"id"`
+	VisitedOn     string  `json:"visitedOn"`
+	StaffID       string  `json:"staffId"`
+	StaffName     string  `json:"staffName"`
+	TotalPrice    *int    `json:"totalPrice"`
+	Content       *string `json:"content"`
+	Note          *string `json:"note"`
+	RequestNote   *string `json:"requestNote"`
+	ReservationID *string `json:"reservationId"`
+	UpdatedAt     string  `json:"updatedAt"`
+	StartTime     *string `json:"startTime"`
+	EndTime       *string `json:"endTime"`
+	// The reservation's version, which changes together with the record
+	ReservationVersion *int                  `json:"reservationVersion"`
+	Items              []TreatmentRecordItem `json:"items"`
 }
 
 // TreatmentRecordItem is one item in a treatment record.

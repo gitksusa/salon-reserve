@@ -5,6 +5,7 @@ export type AdminMenu = {
   price: number
   durationMinutes: number
   isActive: boolean
+  updatedAt: string
 }
 
 export type MenuBody = {
@@ -51,7 +52,7 @@ type ApiResult<T> = ApiOk<T> | ApiErr
 
 async function apiFetch<T>(
   path: string,
-  options: RequestInit = {},
+  options: RequestInit & { staysOn401?: boolean } = {},
 ): Promise<ApiResult<T>> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 30_000)
@@ -59,7 +60,8 @@ async function apiFetch<T>(
   options.signal?.addEventListener('abort', () => controller.abort(), { once: true })
   try {
     const res = await fetch(path, { ...options, signal: controller.signal, cache: 'no-store' })
-    if (res.status === 401) {
+    // A form stays, so that what was typed is not lost
+    if (res.status === 401 && !options.staysOn401) {
       window.location.replace('/login')
       return { ok: false, status: 401, error: '', fields: [] }
     }
@@ -87,9 +89,13 @@ async function apiFetch<T>(
   }
 }
 
-export async function listMenus(slug: string): Promise<ApiResult<{ menus: AdminMenu[] }>> {
+export async function listMenus(
+  slug: string,
+  signal: AbortSignal,
+): Promise<ApiResult<{ menus: AdminMenu[] }>> {
   return apiFetch<{ menus: AdminMenu[] }>(
     `/api/admin/tenants/${encodeURIComponent(slug)}/menus`,
+    { signal },
   )
 }
 
@@ -103,6 +109,7 @@ export async function createMenu(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      staysOn401: true,
     },
   )
 }
@@ -110,7 +117,8 @@ export async function createMenu(
 export async function updateMenu(
   slug: string,
   menuId: string,
-  body: MenuBody,
+  // updatedAt of the menu that was opened, so that changes by others are not lost
+  body: MenuBody & { updatedAt: string },
 ): Promise<ApiResult<{ menu: AdminMenu }>> {
   return apiFetch<{ menu: AdminMenu }>(
     `/api/admin/tenants/${encodeURIComponent(slug)}/menus/${encodeURIComponent(menuId)}`,
@@ -118,6 +126,7 @@ export async function updateMenu(
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      staysOn401: true,
     },
   )
 }
@@ -196,6 +205,7 @@ export type TreatmentRecord = {
   updatedAt: string
   startTime: string | null
   endTime: string | null
+  reservationVersion: number | null
   items: TreatmentRecordItem[]
 }
 
@@ -276,6 +286,7 @@ export async function updateCustomer(
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      staysOn401: true,
     },
   )
 }
@@ -300,6 +311,7 @@ export async function updateTreatmentRecord(
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      staysOn401: true,
     },
   )
 }

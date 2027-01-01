@@ -1,6 +1,6 @@
 'use client'
 
-import { Suspense, useCallback, useEffect, useState } from 'react'
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useParams, usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { type AdminMenu, listMenus } from '@/lib/admin/api'
@@ -37,10 +37,17 @@ function Menus() {
   // the menu that was just saved
   const [savedId, setSavedId] = useState<string | null>(null)
 
+  const requestRef = useRef<AbortController | null>(null)
+
   const load = useCallback(async () => {
+    requestRef.current?.abort()
+    const request = new AbortController()
+    requestRef.current = request
     setLoading(true)
     setLoadError(false)
-    const result = await listMenus(slug)
+    const result = await listMenus(slug, request.signal)
+    if (request.signal.aborted) return // a newer list is on the way
+    requestRef.current = null
     if (result.ok) setMenus(result.data.menus)
     else setLoadError(true)
     setLoading(false)
@@ -48,6 +55,7 @@ function Menus() {
 
   useEffect(() => {
     load()
+    return () => requestRef.current?.abort()
   }, [load])
 
   useReturnToRow(selectedMenu, true)
@@ -57,12 +65,18 @@ function Menus() {
     setSavedId((id) => (id === selectedMenu ? id : null))
   }, [selectedMenu])
 
-  function handleSaved(menu: AdminMenu) {
+  function handleSaved(menu: AdminMenu, isOpen: boolean) {
+    // By now the same menu can have been changed again
+    if (!isOpen) {
+      load()
+      return
+    }
     setMenus((prev) => {
       if (!prev) return prev
       return prev.some((m) => m.id === menu.id) ? prev.map((m) => (m.id === menu.id ? menu : m)) : [...prev, menu]
     })
-    if (!menus) load()
+    // A list that was requested before the save would not have the change
+    if (!menus || requestRef.current) load()
     setSavedId(menu.id)
     if (selectedMenu !== menu.id) router.replace(`${pathname}?menu=${menu.id}`, { scroll: false })
   }

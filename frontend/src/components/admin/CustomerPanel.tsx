@@ -14,6 +14,7 @@ import { formatDuration, formatPrice } from '@/lib/salon/format'
 import { LIST, PANEL, SecondaryButton, Skeleton } from '@/components/admin/ui'
 import { CustomerForm } from '@/components/admin/CustomerForm'
 import { RecordForm } from '@/components/admin/RecordForm'
+import { useIsOpenRef } from '@/components/admin/useIsOpenRef'
 
 function jaDate(date: string): string {
   return formatJaDate(date, weekdayFromDate(date))
@@ -115,7 +116,9 @@ type CustomerPanelProps = {
   // The record that was just made by "来店完了にする"
   newRecordId?: string | null
   onRecordOpened?: () => void
-  onCustomerSaved?: (customer: CustomerInfo) => void
+  // isOpen is false when something else was opened while this one was being saved
+  onCustomerSaved?: (customer: CustomerInfo, isOpen: boolean) => void
+  onRecordSaved?: (record: TreatmentRecord, isOpen: boolean) => void
 }
 
 // Give it another key to start again with nothing left of the last customer.
@@ -128,6 +131,7 @@ export function CustomerPanel({
   newRecordId,
   onRecordOpened,
   onCustomerSaved,
+  onRecordSaved,
 }: CustomerPanelProps) {
   const [detail, setDetail] = useState<CustomerDetail | null>(null)
   const [errorStatus, setErrorStatus] = useState<number | null>(null)
@@ -140,6 +144,7 @@ export function CustomerPanel({
   const [focusId, setFocusId] = useState<string | null>(null)
   const nameRef = useRef<HTMLHeadingElement>(null)
   const openedRef = useRef<string | null>(null)
+  const isOpenRef = useIsOpenRef()
 
   const load = useCallback(async () => {
     setErrorStatus(null)
@@ -193,6 +198,7 @@ export function CustomerPanel({
   function handleRecordSaved(updated: TreatmentRecord) {
     setDetail((prev) => prev && { ...prev, records: prev.records.map((r) => (r.id === updated.id ? updated : r)) })
     closeRecordForm(updated.id, true)
+    onRecordSaved?.(updated, isOpenRef.current)
   }
 
   function closeCustomerForm(isSaved: boolean) {
@@ -204,7 +210,7 @@ export function CustomerPanel({
   function handleCustomerSaved(customer: CustomerInfo, samePhone: CustomerSamePhone[]) {
     setDetail((prev) => prev && { ...prev, customer, samePhone })
     closeCustomerForm(true)
-    onCustomerSaved?.(customer)
+    onCustomerSaved?.(customer, isOpenRef.current)
   }
 
   if (errorStatus !== null) {
@@ -392,6 +398,7 @@ export function CustomerPanel({
             </p>
           )}
           <RecordForm
+            key={editingRecord.id}
             slug={slug}
             record={editingRecord}
             staff={staff}

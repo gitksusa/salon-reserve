@@ -22,6 +22,8 @@ import (
 // maxRecordBytes is enough for the longest texts and 20 items.
 const maxRecordBytes = 32 * 1024
 
+const maxRecordItems = 20
+
 var recordFields = []string{"staffId", "totalPrice", "content", "note", "items", "updatedAt"}
 var recordItemFields = []string{"menuId", "name", "price", "durationMinutes"}
 
@@ -98,7 +100,7 @@ func validateTreatmentRecordRequest(r *http.Request) (model.TreatmentRecordInput
 		fields = append(fields, "staffId")
 	}
 	if raw["totalPrice"] != nil {
-		if price, ok := parseMenuPrice(raw["totalPrice"]); ok {
+		if price, ok := parsePriceUpTo(raw["totalPrice"], maxRecordItems*maxPrice); ok {
 			input.TotalPrice = &price
 		} else {
 			fields = append(fields, "totalPrice")
@@ -147,7 +149,7 @@ func parseRecordText(raw json.RawMessage) (*string, bool) {
 
 func parseRecordItems(raw json.RawMessage) ([]model.TreatmentRecordItemInput, bool) {
 	var list []map[string]json.RawMessage
-	if raw == nil || json.Unmarshal(raw, &list) != nil || len(list) > 20 {
+	if raw == nil || json.Unmarshal(raw, &list) != nil || len(list) > maxRecordItems {
 		return nil, false
 	}
 	items := make([]model.TreatmentRecordItemInput, len(list))

@@ -187,6 +187,14 @@ func TestCustomerSearch_Kana(t *testing.T) {
 		assert.Equal(t, satoID, resp.Customers[0].ID, "query=%q", query)
 	}
 
+	// full-width letters are found in both forms
+	aID := insertFullCustomer(t, e.db, e.tenantID, "ヤマモト エイコ", sp("山本Ａ子"), nil, nil)
+	for _, query := range []string{"山本Ａ子", "山本A子"} {
+		resp := decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{"query": query}))
+		require.Len(t, resp.Customers, 1, "query=%q", query)
+		assert.Equal(t, aID, resp.Customers[0].ID, "query=%q", query)
+	}
+
 	for _, query := range []string{"%", "_", `\`} {
 		resp := decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{"query": query}))
 		assert.Empty(t, resp.Customers, "query=%q should return 0", query)
@@ -403,7 +411,7 @@ func TestCustomer_MaskRequestNote(t *testing.T) {
 		r := newCustomerRouter(t, e, jan(5, 9, 0), tc.mask)
 		version := 1
 		if !tc.mask {
-			version = 3
+			version = 4
 		}
 		done := decodeAdminResv(t, e.post(t, admin, doneID, "complete", version))
 		assert.Equal(t, tc.want, *done.RequestNote)
@@ -414,7 +422,7 @@ func TestCustomer_MaskRequestNote(t *testing.T) {
 		rec := decodeTreatmentRecord(t, e.updateRecord(t, r, *done.TreatmentRecordID, map[string]any{"staffId": e.staffID, "items": []any{}}))
 		assert.Equal(t, tc.want, *rec.RequestNote)
 
-		decodeAdminResv(t, e.post(t, admin, doneID, "reopen", version+1))
+		decodeAdminResv(t, e.post(t, admin, doneID, "reopen", version+2))
 	}
 }
 

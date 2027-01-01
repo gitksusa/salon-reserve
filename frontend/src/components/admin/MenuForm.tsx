@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { type AdminMenu, type MenuBody, createMenu, updateMenu } from '@/lib/admin/api'
 import { normalizeNumeric, isIntegerBetween } from '@/lib/admin/input'
-import { ApiErrorMessage, Field, PANEL, PrimaryButton, SecondaryButton, inputStyle } from '@/components/admin/ui'
+import { ApiErrorMessage, Field, LOGIN_EXPIRED, PANEL, PrimaryButton, SecondaryButton, inputStyle } from '@/components/admin/ui'
+import { useIsOpenRef } from '@/components/admin/useIsOpenRef'
 import { useLeaveWarning } from '@/components/admin/useLeaveWarning'
 
 // ---------- form helpers ----------
@@ -48,7 +49,10 @@ function validate(values: FormValues): FormErrors {
   return errors
 }
 
-function apiErrorToMessage(status: number): string {
+function apiErrorToMessage(status: number, error: string): string {
+  if (status === 401) return LOGIN_EXPIRED
+  if (status === 409 && error === 'version conflict')
+    return 'ほかの画面で変更されています。入力した内容を控えてから、画面を読み込み直してください。'
   if (status === 404) return 'メニューが見つかりませんでした。画面を読み込み直してください。'
   if (status === 409) return 'メニューは100件まで登録できます。'
   if (status === 503) return '混み合っています。少し待ってから、もう一度保存してください。'
@@ -69,7 +73,8 @@ type MenuFormProps = {
   listHref: string
   isSaved: boolean
   onChange: () => void
-  onSaved: (menu: AdminMenu) => void
+  // isOpen is false when another menu was opened while this one was being saved
+  onSaved: (menu: AdminMenu, isOpen: boolean) => void
 }
 
 function toValues(menu: AdminMenu | null): FormValues {
@@ -87,7 +92,9 @@ function toValues(menu: AdminMenu | null): FormValues {
 export function MenuForm({ slug, menu, listHref, isSaved, onChange, onSaved }: MenuFormProps) {
   const headingRef = useRef<HTMLHeadingElement>(null)
   const saveRef = useRef<HTMLButtonElement>(null)
+  const isOpenRef = useIsOpenRef()
   const [initial, setInitial] = useState(() => toValues(menu))
+  const [updatedAt, setUpdatedAt] = useState(menu?.updatedAt ?? '')
   const [values, setValues] = useState(initial)
   const [submitting, setSubmitting] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<FormErrors>({})
@@ -137,11 +144,12 @@ export function MenuForm({ slug, menu, listHref, isSaved, onChange, onSaved }: M
       isActive: values.isActive,
     }
 
-    const result = menu ? await updateMenu(slug, menu.id, body) : await createMenu(slug, body)
+    const result = menu ? await updateMenu(slug, menu.id, { ...body, updatedAt }) : await createMenu(slug, body)
     if (result.ok) {
       setInitial(toValues(result.data.menu))
       setValues(toValues(result.data.menu))
-      onSaved(result.data.menu)
+      setUpdatedAt(result.data.menu.updatedAt)
+      onSaved(result.data.menu, isOpenRef.current)
       // A new menu stays disabled until its own form opens, so that it is not added twice
       if (!menu) return
     }
@@ -150,7 +158,7 @@ export function MenuForm({ slug, menu, listHref, isSaved, onChange, onSaved }: M
       if (result.status === 400 && result.fields.length > 0) {
         setFieldErrors(fieldsToErrors(result.fields))
       } else {
-        setApiError(apiErrorToMessage(result.status))
+        setApiError(apiErrorToMessage(result.status, result.error))
       }
     }
   }

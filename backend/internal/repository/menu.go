@@ -10,6 +10,14 @@ import (
 
 const maxMenusPerTenant = 100
 
+var adminMenuCols = `id, name, description, price, duration_minutes, is_active, ` + updatedAtSQL("menus")
+
+func scanAdminMenu(row interface{ Scan(dest ...any) error }) (model.AdminMenu, error) {
+	var m model.AdminMenu
+	err := row.Scan(&m.ID, &m.Name, &m.Description, &m.Price, &m.DurationMinutes, &m.IsActive, &m.UpdatedAt)
+	return m, err
+}
+
 type MenuRepository interface {
 	ListMenus(ctx context.Context, tenantID string) ([]model.AdminMenu, error)
 	CreateMenu(ctx context.Context, tenantID string, input model.MenuInput) (model.AdminMenu, error)
@@ -26,7 +34,7 @@ func NewMenuRepository(db *sql.DB) MenuRepository {
 
 func (r *postgresMenuRepository) ListMenus(ctx context.Context, tenantID string) ([]model.AdminMenu, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, name, description, price, duration_minutes, is_active
+		SELECT `+adminMenuCols+`
 		FROM menus
 		WHERE tenant_id = $1 AND deleted_at IS NULL
 		ORDER BY created_at, id
@@ -38,8 +46,8 @@ func (r *postgresMenuRepository) ListMenus(ctx context.Context, tenantID string)
 
 	list := []model.AdminMenu{}
 	for rows.Next() {
-		var m model.AdminMenu
-		if err := rows.Scan(&m.ID, &m.Name, &m.Description, &m.Price, &m.DurationMinutes, &m.IsActive); err != nil {
+		m, err := scanAdminMenu(rows)
+		if err != nil {
 			return nil, err
 		}
 		list = append(list, m)
@@ -61,12 +69,13 @@ func (r *postgresMenuRepository) CreateMenu(ctx context.Context, tenantID string
 			return ErrTooManyMenus
 		}
 
-		return tx.QueryRowContext(ctx, `
+		var err error
+		menu, err = scanAdminMenu(tx.QueryRowContext(ctx, `
 			INSERT INTO menus (tenant_id, name, description, price, duration_minutes, is_active)
 			VALUES ($1, $2, $3, $4, $5, $6)
-			RETURNING id, name, description, price, duration_minutes, is_active
-		`, tenantID, input.Name, input.Description, input.Price, input.DurationMinutes, input.IsActive).
-			Scan(&menu.ID, &menu.Name, &menu.Description, &menu.Price, &menu.DurationMinutes, &menu.IsActive)
+			RETURNING `+adminMenuCols,
+			tenantID, input.Name, input.Description, input.Price, input.DurationMinutes, input.IsActive))
+		return err
 	})
 	if err != nil {
 		return model.AdminMenu{}, err
@@ -77,16 +86,28 @@ func (r *postgresMenuRepository) CreateMenu(ctx context.Context, tenantID string
 func (r *postgresMenuRepository) UpdateMenu(ctx context.Context, tenantID, menuID string, input model.MenuInput) (model.AdminMenu, error) {
 	var menu model.AdminMenu
 	err := withTenantLock(ctx, r.db, tenantID, func(tx *sql.Tx) error {
+		var updatedAt string
 		err := tx.QueryRowContext(ctx, `
-			UPDATE menus
-			SET name = $3, description = $4, price = $5, duration_minutes = $6, is_active = $7, updated_at = now()
+			SELECT `+updatedAtSQL("menus")+`
+			FROM menus
 			WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
-			RETURNING id, name, description, price, duration_minutes, is_active
-		`, tenantID, menuID, input.Name, input.Description, input.Price, input.DurationMinutes, input.IsActive).
-			Scan(&menu.ID, &menu.Name, &menu.Description, &menu.Price, &menu.DurationMinutes, &menu.IsActive)
+		`, tenantID, menuID).Scan(&updatedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
+		if err != nil {
+			return err
+		}
+		if updatedAt != input.UpdatedAt {
+			return ErrVersionConflict
+		}
+
+		menu, err = scanAdminMenu(tx.QueryRowContext(ctx, `
+			UPDATE menus
+			SET name = $3, description = $4, price = $5, duration_minutes = $6, is_active = $7, updated_at = clock_timestamp()
+			WHERE tenant_id = $1 AND id = $2
+			RETURNING `+adminMenuCols,
+			tenantID, menuID, input.Name, input.Description, input.Price, input.DurationMinutes, input.IsActive))
 		return err
 	})
 	if err != nil {
