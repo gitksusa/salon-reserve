@@ -12,8 +12,9 @@ import {
 } from '@/lib/admin/api'
 import { addDays, formatJaDate, weekdayFromDate } from '@/lib/booking/dates'
 import { formatDuration, formatPrice } from '@/lib/salon/format'
-import { Dialog, LIST, PrimaryButton, SecondaryButton, Skeleton, type DialogHandle } from '@/components/admin/ui'
+import { Dialog, LIST, PrimaryButton, RowArrow, SecondaryButton, Skeleton, type DialogHandle } from '@/components/admin/ui'
 import { CustomerPanel } from '@/components/admin/CustomerPanel'
+import { useReturnToRow } from '@/components/admin/useReturnToRow'
 
 type Action = 'complete' | 'reopen'
 
@@ -118,7 +119,7 @@ function ReservationRow({
           </p>
           {customerHref && (
             <Link
-              id={`customer-link-${res.id}`}
+              id={`row-link-${res.id}`}
               href={customerHref}
               scroll={false}
               aria-current={isSelected ? 'true' : undefined}
@@ -147,9 +148,7 @@ function ReservationRow({
           </SecondaryButton>
         )}
       </div>
-      <span aria-hidden className="absolute right-4 top-3 text-lg leading-6 text-gray-400">
-        ›
-      </span>
+      <RowArrow />
 
       <div className="relative">
         <details className="relative z-10 w-fit max-w-full">
@@ -280,8 +279,6 @@ function Reservations() {
   // A button of the list made the panel start again, and keeps the focus
   const [keepFocus, setKeepFocus] = useState(false)
   const requestRef = useRef<AbortController | null>(null)
-  // the reservation whose customer was on the right
-  const lastOpenedRef = useRef<string | null>(null)
 
   const load = useCallback(async () => {
     requestRef.current?.abort()
@@ -316,18 +313,10 @@ function Reservations() {
     if (focusId) document.getElementById(`action-${focusId}`)?.focus()
   }, [focusId])
 
-  // Back in the list, where it was hidden: go to where the customer was opened
+  useReturnToRow(selectedCustomer ? selectedReservation : null)
+
   useEffect(() => {
     setKeepFocus(false)
-    if (selectedCustomer) {
-      lastOpenedRef.current = selectedReservation
-      return
-    }
-    if (window.matchMedia('(min-width: 1024px)').matches) return
-    const link = document.getElementById(`customer-link-${lastOpenedRef.current}`)
-    lastOpenedRef.current = null
-    link?.scrollIntoView({ block: 'center' })
-    link?.focus({ preventScroll: true })
   }, [selectedCustomer, selectedReservation])
 
   function openConfirm(res: AdminReservation, action: Action) {
@@ -475,7 +464,6 @@ function Reservations() {
       {selectedCustomer ? (
         <CustomerPanel
           key={`${selectedCustomer}-${panelVersion}`}
-          isBesideList
           slug={slug}
           customerId={selectedCustomer}
           backLink={
