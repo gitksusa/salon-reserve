@@ -273,9 +273,9 @@
 | `/api/admin/tenants/{slug}` | テナントダッシュボード | Cookie + 所属確認 |
 | `/admin/{slug}` | 管理画面（`/admin/{slug}/reservations`へ移る） | Cookie + 所属確認 |
 | `/admin/{slug}/reservations` | 予約一覧・来店完了 | Cookie + 所属確認 |
-| `/admin/{slug}/customers` | 顧客の一覧・検索 | Cookie + 所属確認 |
-| `/admin/{slug}/customers/{customerId}` | 顧客の詳細・施術記録の編集 | Cookie + 所属確認 |
-| `/admin/{slug}/menus` | メニュー管理 | Cookie + 所属確認 |
+| `/admin/{slug}/customers` | 顧客の一覧・検索。`?customer={customerId}`で、右側に詳細と施術記録の編集 | Cookie + 所属確認 |
+| `/admin/{slug}/customers/{customerId}` | `/admin/{slug}/customers?customer={customerId}`へ移る | Cookie + 所属確認 |
+| `/admin/{slug}/menus` | メニュー管理。`?menu={menuId}`で編集、`?menu=new`で追加 | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/menus` | メニューの一覧・追加（GET、POST）。`/{menuId}`で変更（PUT） | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/reservations` | 日付ごと予約一覧（GET、`?from=YYYY-MM-DD`） | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/reservations/recent` | 新着予約一覧（GET、WEB予約20件） | Cookie + 所属確認 |
