@@ -230,13 +230,21 @@ export type CustomerDetail = {
   menus: AdminMenuRef[]
 }
 
-export type CustomerList = { customers: CustomerSummary[]; hasNext: boolean }
+export type CustomerSort = 'kana' | 'visitedDesc' | 'visitedAsc'
+
+// Where the customers of a row of the kana table (ア, カ, サ, ...) begin
+export type KanaRow = {
+  row: string
+  page: number
+  customerId: string
+}
+
+export type CustomerList = { customers: CustomerSummary[]; hasNext: boolean; kanaRows: KanaRow[] }
 
 // POST, so that names and phone numbers do not appear in URLs and logs
 export async function searchCustomers(
   slug: string,
-  query: string,
-  page: number,
+  search: { query: string; page: number; sort: CustomerSort },
   signal: AbortSignal,
 ): Promise<ApiResult<CustomerList>> {
   return apiFetch<CustomerList>(
@@ -244,7 +252,7 @@ export async function searchCustomers(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, page }),
+      body: JSON.stringify(search),
       signal,
     },
   )
