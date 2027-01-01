@@ -1,3 +1,5 @@
+import Link from 'next/link'
+
 type Props = {
   text?: string
   lineUrl?: string
@@ -50,9 +52,9 @@ export default function BookingCta({
           )
       )}
       {hasWeb && (
-        <a href={webUrl} className={btnClass}>
+        <Link href={webUrl} className={btnClass}>
           {webText}
-        </a>
+        </Link>
       )}
     </div>
   )

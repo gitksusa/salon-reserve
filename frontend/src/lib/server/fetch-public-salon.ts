@@ -17,6 +17,8 @@ export type PublicTenantResponse = {
     openTime: string
     closeTime: string
     closedWeekdays: number[]
+    isStaffSelectionEnabled: boolean
+    maxActiveReservations: number
   }
   staff: {
     id: string
