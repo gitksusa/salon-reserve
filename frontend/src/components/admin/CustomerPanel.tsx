@@ -11,7 +11,7 @@ import {
 } from '@/lib/admin/api'
 import { formatJaDate, formatJaYearDate, weekdayFromDate } from '@/lib/booking/dates'
 import { formatDuration, formatPrice } from '@/lib/salon/format'
-import { LIST, SecondaryButton, Skeleton } from '@/components/admin/ui'
+import { LIST, PANEL, SecondaryButton, Skeleton } from '@/components/admin/ui'
 import { CustomerForm } from '@/components/admin/CustomerForm'
 import { RecordForm } from '@/components/admin/RecordForm'
 
@@ -109,7 +109,6 @@ const COMPLETED = '来店完了にしました。予約と違う所があれば�
 type CustomerPanelProps = {
   slug: string
   customerId: string
-  isBesideList?: boolean // the list on the left scrolls with the page
   backLink: ReactNode
   customerHref: (id: string) => string
   focusName?: boolean // when it is loaded
@@ -119,15 +118,10 @@ type CustomerPanelProps = {
   onCustomerSaved?: (customer: CustomerInfo) => void
 }
 
-// Columns that stay in view and scroll by themselves. The padding keeps focus rings visible.
-const STICKY_LG = 'lg:sticky lg:top-6 lg:max-h-[calc(100vh-3rem)] lg:overflow-y-auto lg:p-1 lg:-m-1'
-const STICKY_XL = 'xl:sticky xl:top-6 xl:max-h-[calc(100vh-3rem)] xl:overflow-y-auto xl:p-1 xl:-m-1'
-
 // Give it another key to start again with nothing left of the last customer.
 export function CustomerPanel({
   slug,
   customerId,
-  isBesideList = false,
   backLink,
   customerHref,
   focusName = false,
@@ -240,7 +234,6 @@ export function CustomerPanel({
   const { customer, samePhone, upcoming, records, staff, menus } = detail
   const anyEditing = editingId !== null
   const editingRecord = records.find((r) => r.id === editingId)
-  const column = isBesideList ? STICKY_LG : ''
 
   return (
     <div className="min-w-0 flex-1 xl:flex xl:gap-6 xl:items-start">
@@ -253,7 +246,7 @@ export function CustomerPanel({
 
       {/* Below xl the form of a record is shown instead of the customer */}
       <div
-        className={`min-w-0 space-y-6 break-words xl:flex-1 ${column} ${editingRecord ? 'max-xl:hidden' : ''}`}
+        className={`min-w-0 space-y-6 break-words xl:flex-1 ${PANEL} ${editingRecord ? 'max-xl:hidden' : ''}`}
       >
         <div>
           {backLink}
@@ -388,7 +381,7 @@ export function CustomerPanel({
       </div>
 
       {editingRecord && (
-        <div className={`min-w-0 xl:flex-1 ${isBesideList ? STICKY_LG : STICKY_XL}`}>
+        <div className={`min-w-0 xl:flex-1 ${PANEL}`}>
           <p className="mb-3 break-words text-xl font-semibold text-gray-800 xl:hidden">{customer.nameKana} 様</p>
           {completed && (
             <p

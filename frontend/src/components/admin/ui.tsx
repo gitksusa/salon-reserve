@@ -5,10 +5,15 @@ import { ReactNode, Ref, useEffect, useImperativeHandle, useRef } from 'react'
 // A list whose rows are divided by thin lines
 export const LIST = 'divide-y divide-gray-200 border-y border-gray-200'
 
+// The part on the right of a list. It stays in view and scrolls by itself. The padding
+// keeps focus rings visible.
+export const PANEL = 'lg:sticky lg:top-6 lg:max-h-[calc(100vh-3rem)] lg:overflow-y-auto lg:p-1 lg:-m-1'
+
 export const inputStyle =
   'w-full border border-gray-300 rounded px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-blue-400'
 
 type PrimaryButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  ref?: Ref<HTMLButtonElement>
   children: ReactNode
 }
 
@@ -90,6 +95,15 @@ export function ApiErrorMessage({ message }: ApiErrorMessageProps) {
     <p role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded px-3 py-2">
       {message}
     </p>
+  )
+}
+
+// RowArrow is at the right end of a row that opens something. The row handles the click.
+export function RowArrow() {
+  return (
+    <span aria-hidden className="pointer-events-none absolute right-4 top-3 text-lg leading-6 text-gray-400">
+      ›
+    </span>
   )
 }
 
