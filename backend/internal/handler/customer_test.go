@@ -110,6 +110,7 @@ func doGetCustomer(t *testing.T, r *gin.Engine, slug, token, customerID string) 
 type searchResp struct {
 	Customers []model.CustomerSummary `json:"customers"`
 	HasNext   bool                    `json:"hasNext"`
+	KanaRows  []model.KanaRow         `json:"kanaRows"`
 }
 
 func decodeSearch(t *testing.T, w *httptest.ResponseRecorder) searchResp {
@@ -1011,6 +1012,275 @@ func TestUpdateCustomer_StartEndTime(t *testing.T) {
 	trRec2 := decodeTreatmentRecord(t, e.updateRecord(t, cr, noResvRecID, map[string]any{"staffId": e.staffID, "items": []any{}}))
 	assert.Nil(t, trRec2.StartTime)
 	assert.Nil(t, trRec2.EndTime)
+}
+
+// ---------- sort tests ----------
+
+// 1. 50音順のICU並び順
+func TestCustomerSearch_KanaSortOrder(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	kato := insertFullCustomer(t, e.db, e.tenantID, "カトウ ケイコ", nil, nil, nil)
+	gamo := insertFullCustomer(t, e.db, e.tenantID, "ガモウ ハナコ", nil, nil, nil)
+	kawai := insertFullCustomer(t, e.db, e.tenantID, "カワイ サクラ", nil, nil, nil)
+	van := insertFullCustomer(t, e.db, e.tenantID, "ヴァン タロウ", nil, nil, nil)
+	ueda := insertFullCustomer(t, e.db, e.tenantID, "ウエダ ジロウ", nil, nil, nil)
+	pak := insertFullCustomer(t, e.db, e.tenantID, "パク ミン", nil, nil, nil)
+	hayashi := insertFullCustomer(t, e.db, e.tenantID, "ハヤシ ケン", nil, nil, nil)
+	abeHanako := insertFullCustomer(t, e.db, e.tenantID, "アベ ハナコ", nil, nil, nil)
+	abekawaT := insertFullCustomer(t, e.db, e.tenantID, "アベカワ タロウ", nil, nil, nil)
+
+	resp := decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{}))
+
+	ids := make([]string, len(resp.Customers))
+	for i, c := range resp.Customers {
+		ids[i] = c.ID
+	}
+	indexOf := func(id string) int {
+		for i, s := range ids {
+			if s == id {
+				return i
+			}
+		}
+		return -1
+	}
+
+	assert.Less(t, indexOf(van), indexOf(ueda), "ヴァン before ウエダ")
+	assert.Less(t, indexOf(kato), indexOf(gamo), "カトウ before ガモウ")
+	assert.Less(t, indexOf(gamo), indexOf(kawai), "ガモウ before カワイ")
+	assert.Less(t, indexOf(pak), indexOf(hayashi), "パク before ハヤシ")
+	assert.Less(t, indexOf(abeHanako), indexOf(abekawaT), "アベ ハナコ before アベカワ タロウ")
+}
+
+// 2. 来店が新しい順と古い順：記録がない人が最後、同じ日は50音順、削除扱いの記録は数えない
+func TestCustomerSearch_VisitedSort(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	aID := insertFullCustomer(t, e.db, e.tenantID, "アカシ ハナコ", nil, nil, nil)
+	bID := insertFullCustomer(t, e.db, e.tenantID, "イマイ サクラ", nil, nil, nil)
+	noRec1 := insertFullCustomer(t, e.db, e.tenantID, "ウエダ タロウ", nil, nil, nil)
+	noRec2 := insertFullCustomer(t, e.db, e.tenantID, "ウノ ジロウ", nil, nil, nil)
+
+	insertTreatmentRecord(t, e.db, e.tenantID, aID, e.staffID, nil, "2027-01-10", nil)
+	insertTreatmentRecord(t, e.db, e.tenantID, bID, e.staffID, nil, "2027-01-05", nil)
+	// the same day as bID, and before it in kana
+	sameDay := insertFullCustomer(t, e.db, e.tenantID, "イシイ ジロウ", nil, nil, nil)
+	insertTreatmentRecord(t, e.db, e.tenantID, sameDay, e.staffID, nil, "2027-01-05", nil)
+	// deleted record for bID: must not affect sort
+	del := insertTreatmentRecord(t, e.db, e.tenantID, bID, e.staffID, nil, "2027-01-15", nil)
+	e.exec(t, `UPDATE treatment_records SET deleted_at = now() WHERE id = $1`, del)
+
+	idOrder := func(sort string) func(string) int {
+		resp := decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{"sort": sort}))
+		m := map[string]int{}
+		for i, c := range resp.Customers {
+			m[c.ID] = i
+		}
+		return func(id string) int { return m[id] }
+	}
+
+	desc := idOrder("visitedDesc")
+	assert.Less(t, desc(aID), desc(bID), "visitedDesc: newer first")
+	assert.Less(t, desc(sameDay), desc(bID), "visitedDesc: same day in kana order")
+	assert.Less(t, desc(bID), desc(noRec1), "visitedDesc: visited before no-record")
+	assert.Less(t, desc(noRec1), desc(noRec2), "visitedDesc: no-record 50音順 (ウエダ<ウノ)")
+
+	asc := idOrder("visitedAsc")
+	assert.Less(t, asc(sameDay), asc(bID), "visitedAsc: same day in kana order")
+	assert.Less(t, asc(bID), asc(aID), "visitedAsc: older first")
+	assert.Less(t, asc(aID), asc(noRec1), "visitedAsc: visited before no-record")
+	assert.Less(t, asc(noRec1), asc(noRec2), "visitedAsc: no-record 50音順 (ウエダ<ウノ)")
+}
+
+// 3. 来店順で51人以上いるとき、1ページ目と2ページ目に同じ人が出ない、抜けない
+func TestCustomerSearch_VisitedSortPaging(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	for i := range 52 {
+		id := insertFullCustomer(t, e.db, e.tenantID, fmt.Sprintf("ア%02d テスト", i), nil, nil, nil)
+		if i%2 == 0 {
+			insertTreatmentRecord(t, e.db, e.tenantID, id, e.staffID, nil, fmt.Sprintf("2027-01-%02d", (i%28)+1), nil)
+		}
+	}
+
+	page1 := decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{"sort": "visitedDesc"}))
+	assert.True(t, page1.HasNext)
+	assert.Len(t, page1.Customers, 50)
+
+	page2 := decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{"sort": "visitedDesc", "page": 2}))
+	assert.False(t, page2.HasNext)
+
+	seen := map[string]bool{}
+	for _, c := range page1.Customers {
+		assert.False(t, seen[c.ID], "duplicate on page 1: %s", c.ID)
+		seen[c.ID] = true
+	}
+	for _, c := range page2.Customers {
+		assert.False(t, seen[c.ID], "duplicate on page 2: %s", c.ID)
+		seen[c.ID] = true
+	}
+	// 52 inserted + 1 from env = 53
+	assert.Equal(t, 53, len(seen))
+}
+
+// 4. kanaRows：51人以上で、2ページ目から始まる行のpageとcustomerIdが正しい
+func TestCustomerSearch_KanaRowsPages(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	// 50 ア行 customers → fills page 1 entirely (existing テスト タロウ is in タ行)
+	aIDs := make([]string, 50)
+	for i := range 50 {
+		aIDs[i] = insertFullCustomer(t, e.db, e.tenantID, fmt.Sprintf("ア%02d テスト", i), nil, nil, nil)
+	}
+	ka1 := insertFullCustomer(t, e.db, e.tenantID, "カアト ハナコ", nil, nil, nil)
+
+	resp := decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{}))
+	assert.True(t, resp.HasNext)
+
+	kanaMap := map[string]model.KanaRow{}
+	for _, kr := range resp.KanaRows {
+		kanaMap[kr.Row] = kr
+	}
+
+	require.Contains(t, kanaMap, "ア")
+	assert.Equal(t, 1, kanaMap["ア"].Page)
+	assert.Equal(t, aIDs[0], kanaMap["ア"].CustomerID)
+
+	require.Contains(t, kanaMap, "カ")
+	assert.Equal(t, 2, kanaMap["カ"].Page)
+	assert.Equal(t, ka1, kanaMap["カ"].CustomerID)
+
+	// Opening page 2 must contain ka1
+	page2 := decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{"page": 2}))
+	found := false
+	for _, c := range page2.Customers {
+		if c.ID == ka1 {
+			found = true
+		}
+	}
+	assert.True(t, found, "ka1 must appear on page 2")
+}
+
+// 5. kanaRows：ガ,パ,ヴ,ヵ,ンで始まる人が表のとおりの行に入る。該当する人がいない行は入らない
+func TestCustomerSearch_KanaRowsMapping(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	insertFullCustomer(t, e.db, e.tenantID, "ガトウ ハナコ", nil, nil, nil) // ガ → カ
+	insertFullCustomer(t, e.db, e.tenantID, "パク ミン", nil, nil, nil)   // パ → ハ
+	insertFullCustomer(t, e.db, e.tenantID, "ヴァン タロウ", nil, nil, nil) // ヴ → ア
+	insertFullCustomer(t, e.db, e.tenantID, "ヵ テスト", nil, nil, nil)   // ヵ → カ
+	insertFullCustomer(t, e.db, e.tenantID, "ン テスト", nil, nil, nil)   // ン → ワ
+
+	resp := decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{}))
+
+	rows := map[string]bool{}
+	for _, kr := range resp.KanaRows {
+		rows[kr.Row] = true
+	}
+
+	assert.True(t, rows["ア"], "ヴ→ア")
+	assert.True(t, rows["カ"], "ガ,ヵ→カ")
+	assert.True(t, rows["タ"], "テスト タロウ from env→タ")
+	assert.True(t, rows["ハ"], "パ→ハ")
+	assert.True(t, rows["ワ"], "ン→ワ")
+
+	assert.False(t, rows["サ"], "サ: no customers")
+	assert.False(t, rows["ナ"], "ナ: no customers")
+	assert.False(t, rows["マ"], "マ: no customers")
+	assert.False(t, rows["ヤ"], "ヤ: no customers")
+	assert.False(t, rows["ラ"], "ラ: no customers")
+}
+
+// 6. kanaRows：検索しているときは見つかった人だけ、来店順のときは[]、0人のときも[]
+func TestCustomerSearch_KanaRowsFilter(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	insertFullCustomer(t, e.db, e.tenantID, "アオキ ハナコ", nil, nil, nil)
+	insertFullCustomer(t, e.db, e.tenantID, "カトウ サクラ", nil, nil, nil)
+
+	// search with query: only matching customers determine kanaRows
+	resp := decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{"query": "アオキ"}))
+	require.Len(t, resp.Customers, 1)
+	require.Len(t, resp.KanaRows, 1)
+	assert.Equal(t, "ア", resp.KanaRows[0].Row)
+
+	// visitedDesc → kanaRows is [] not null
+	resp = decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{"sort": "visitedDesc"}))
+	assert.NotNil(t, resp.KanaRows)
+	assert.Empty(t, resp.KanaRows)
+
+	// visitedAsc → kanaRows is [] not null
+	resp = decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{"sort": "visitedAsc"}))
+	assert.NotNil(t, resp.KanaRows)
+	assert.Empty(t, resp.KanaRows)
+
+	// 0 results → kanaRows is [] not null
+	resp = decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{"query": "ゼロケッカ"}))
+	assert.Empty(t, resp.Customers)
+	assert.NotNil(t, resp.KanaRows)
+	assert.Empty(t, resp.KanaRows)
+}
+
+// 7. kanaRows：他の店舗の人と削除扱いの人を含めない
+func TestCustomerSearch_KanaRowsIsolation(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	other7 := newAdminResvShop(t, e.db, "kana7-other")
+	insertFullCustomer(t, e.db, other7.tenantID, "アオキ ハナコ", nil, nil, nil)
+
+	deleted := insertFullCustomer(t, e.db, e.tenantID, "アカシ サクラ", nil, nil, nil)
+	e.exec(t, `UPDATE customers SET deleted_at = now() WHERE id = $1`, deleted)
+
+	resp := decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{}))
+
+	rows := map[string]bool{}
+	for _, kr := range resp.KanaRows {
+		rows[kr.Row] = true
+	}
+
+	// ア row must not appear (both ア customers are excluded)
+	assert.False(t, rows["ア"], "other-tenant and deleted customers must not appear in kanaRows")
+	// existing テスト タロウ (タ row) is the only customer
+	assert.True(t, rows["タ"])
+}
+
+// 8. sortの誤り（"x"、""、1）は400と["sort"]。nullと省略は50音順
+func TestCustomerSearch_SortValidation(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := newCustomerRouter(t, e, jan(5, 9, 0), false)
+
+	long := strings.Repeat("ア", 51)
+
+	for _, body := range []map[string]any{
+		{"sort": "x"},
+		{"sort": ""},
+		{"sort": 1},
+	} {
+		w := doSearch(t, r, "shop", e.token, body)
+		assert.Equal(t, http.StatusBadRequest, w.Code, body)
+		assert.JSONEq(t, `{"error":"invalid request","fields":["sort"]}`, w.Body.String(), body)
+	}
+
+	// null and omitted → 200
+	decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{"sort": nil}))
+	decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{}))
+
+	// valid values → 200
+	for _, sort := range []string{"kana", "visitedDesc", "visitedAsc"} {
+		decodeSearch(t, doSearch(t, r, "shop", e.token, map[string]any{"sort": sort}))
+	}
+
+	// fields order: query, page, sort
+	w := doSearch(t, r, "shop", e.token, map[string]any{"query": long, "page": 0, "sort": "x"})
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.JSONEq(t, `{"error":"invalid request","fields":["query","page","sort"]}`, w.Body.String())
 }
 
 // ---------- test 14: 認証（顧客API） ----------

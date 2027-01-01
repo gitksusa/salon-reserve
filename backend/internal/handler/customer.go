@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -33,7 +34,7 @@ func NewCustomerHandler(repo repository.CustomerRepository, now func() time.Time
 }
 
 func (h *CustomerHandler) SearchCustomers(c *gin.Context) {
-	raw, err := readJSONBody(c.Request, []string{"query", "page"})
+	raw, err := readJSONBody(c.Request, []string{"query", "page", "sort"})
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "fields": []string{}})
 		return
@@ -54,13 +55,19 @@ func (h *CustomerHandler) SearchCustomers(c *gin.Context) {
 			fields = append(fields, "page")
 		}
 	}
+	sort := model.SortKana
+	if raw["sort"] != nil {
+		if err := json.Unmarshal(raw["sort"], &sort); err != nil || !slices.Contains(model.CustomerSorts, sort) {
+			fields = append(fields, "sort")
+		}
+	}
 	if len(fields) > 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "fields": fields})
 		return
 	}
 
 	tenant := c.MustGet(middleware.ContextKeyTenant).(*model.Tenant)
-	customers, hasNext, err := h.repo.SearchCustomers(c.Request.Context(), tenant.ID, h.newSearch(query, page))
+	customers, hasNext, kanaRows, err := h.repo.SearchCustomers(c.Request.Context(), tenant.ID, h.newSearch(query, page, sort))
 	if err != nil {
 		log.Printf("SearchCustomers tenant=%q: %s", tenant.ID, repository.DescribeDBError(err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
@@ -72,19 +79,19 @@ func (h *CustomerHandler) SearchCustomers(c *gin.Context) {
 			maskInPlace(customers[i].Phone, nil)
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"customers": customers, "hasNext": hasNext})
+	c.JSON(http.StatusOK, gin.H{"customers": customers, "hasNext": hasNext, "kanaRows": kanaRows})
 }
 
 // newSearch decides whether query is a phone number or a name. While phone
 // numbers are hidden, a part of one finds nothing: otherwise the hidden digits
 // could be found by trying them one by one.
-func (h *CustomerHandler) newSearch(query string, page int) model.CustomerSearch {
+func (h *CustomerHandler) newSearch(query string, page int, sort string) model.CustomerSearch {
 	plain := norm.NFKC.String(query)
 	if digits := phoneStripRe.ReplaceAllString(plain, ""); digitsRe.MatchString(digits) {
-		return model.CustomerSearch{Phone: digits, ExactPhone: h.maskContacts, Page: page}
+		return model.CustomerSearch{Phone: digits, ExactPhone: h.maskContacts, Page: page, Sort: sort}
 	}
 	name := strings.Join(strings.Fields(plain), "")
-	return model.CustomerSearch{NameKana: normalizeKana(name), Name: name, Page: page}
+	return model.CustomerSearch{NameKana: normalizeKana(name), Name: name, Page: page, Sort: sort}
 }
 
 func (h *CustomerHandler) GetCustomer(c *gin.Context) {
