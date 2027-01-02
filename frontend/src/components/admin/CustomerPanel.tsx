@@ -3,7 +3,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import {
+  completeReservation,
   getCustomer,
+  updateTreatmentRecord,
+  type AdminReservation,
   type CustomerDetail,
   type CustomerInfo,
   type CustomerSamePhone,
@@ -105,7 +108,7 @@ function RecordCard({ record, isSaved, editDisabled, onEdit }: RecordCardProps) 
 
 // ---------- customer panel ----------
 
-const COMPLETED = '来店完了にしました。予約と違う所があれば、直して保存してください。'
+const COMPLETED = '来店完了にしました。'
 
 type CustomerPanelProps = {
   slug: string
@@ -114,10 +117,14 @@ type CustomerPanelProps = {
   closeHref: string
   customerHref: (id: string) => string
   focusName?: boolean // when it is loaded
-  // The record that was just made by "来店完了にする"
-  newRecordId?: string | null
-  onRecordOpened?: () => void
+  // The reservation whose visit is being completed: its record is open, nothing is saved yet
+  completing?: AdminReservation | null
+  onCompleteCancel?: () => void
+  // The record that was just made by completing a visit, until something else is done
+  completedRecordId?: string | null
+  onCompletedClose?: () => void
   // isOpen is false when something else was opened while this one was being saved
+  onCompleted?: (reservation: AdminReservation, isOpen: boolean) => void
   onCustomerSaved?: (customer: CustomerInfo, isOpen: boolean) => void
   onRecordSaved?: (record: TreatmentRecord, isOpen: boolean) => void
 }
@@ -130,8 +137,11 @@ export function CustomerPanel({
   closeHref,
   customerHref,
   focusName = false,
-  newRecordId,
-  onRecordOpened,
+  completing = null,
+  onCompleteCancel,
+  completedRecordId,
+  onCompletedClose,
+  onCompleted,
   onCustomerSaved,
   onRecordSaved,
 }: CustomerPanelProps) {
@@ -139,13 +149,11 @@ export function CustomerPanel({
   const [errorStatus, setErrorStatus] = useState<number | null>(null)
   // null = no editing, 'customer' = customer form, record id = record form
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [completed, setCompleted] = useState(false)
   const [savedId, setSavedId] = useState<string | null>(null)
   const [customerSaved, setCustomerSaved] = useState(false)
   // whose button gets the focus next: 'customer' or a record id
   const [focusId, setFocusId] = useState<string | null>(null)
   const nameRef = useRef<HTMLHeadingElement>(null)
-  const openedRef = useRef<string | null>(null)
   const isOpenRef = useIsOpenRef()
 
   const load = useCallback(async () => {
@@ -161,28 +169,37 @@ export function CustomerPanel({
 
   const isLoaded = detail !== null
   useEffect(() => {
-    if (isLoaded && focusName && !newRecordId) nameRef.current?.focus()
+    if (!isLoaded) return
+    if (completedRecordId) {
+      setFocusId(completedRecordId)
+    } else if (focusName && !completing) {
+      nameRef.current?.focus()
+    }
     // Only when it is loaded, not when the others change
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoaded])
 
-  // The new record can arrive before or after the customer
+  const completingId = completing?.id ?? null
+  const lastCompletingRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!newRecordId || newRecordId === openedRef.current) return
-    if (!detail?.records.some((r) => r.id === newRecordId)) return
-    openedRef.current = newRecordId
-    setEditingId(newRecordId)
-    setCompleted(true)
-    // Reloading must not show the message again
-    onRecordOpened?.()
-  }, [detail, newRecordId, onRecordOpened])
+    const last = lastCompletingRef.current
+    lastCompletingRef.current = completingId
+    if (completingId) {
+      setEditingId(null)
+      return
+    }
+    // The form was closed without saving. Something else that was pressed keeps the focus.
+    if (!last || document.activeElement !== document.body) return
+    const action = document.getElementById(`action-${last}`)
+    if (action?.getClientRects().length) action.focus()
+    else nameRef.current?.focus()
+  }, [completingId])
 
-  // The rows change their height when the form takes a part of the width. After
-  // "来店完了にする" the name at the top is more useful.
+  // The rows change their height when the form takes a part of the width.
   useEffect(() => {
-    if (!editingId || completed) return
+    if (!editingId) return
     document.getElementById(`edit-${editingId}`)?.closest('li')?.scrollIntoView({ block: 'nearest' })
-  }, [editingId, completed])
+  }, [editingId])
 
   useEffect(() => {
     if (!focusId) return
@@ -192,14 +209,13 @@ export function CustomerPanel({
 
   function closeRecordForm(recordId: string, isSaved: boolean) {
     setEditingId(null)
-    setCompleted(false)
     setSavedId(isSaved ? recordId : null)
     setFocusId(recordId)
   }
 
-  function handleRecordSaved(updated: TreatmentRecord) {
+  function handleRecordSaved(updated: TreatmentRecord, isFormOpen: boolean) {
     setDetail((prev) => prev && { ...prev, records: prev.records.map((r) => (r.id === updated.id ? updated : r)) })
-    closeRecordForm(updated.id, true)
+    if (isFormOpen) closeRecordForm(updated.id, true)
     onRecordSaved?.(updated, isOpenRef.current)
   }
 
@@ -209,9 +225,9 @@ export function CustomerPanel({
     setFocusId('customer')
   }
 
-  function handleCustomerSaved(customer: CustomerInfo, samePhone: CustomerSamePhone[]) {
+  function handleCustomerSaved(customer: CustomerInfo, samePhone: CustomerSamePhone[], isFormOpen: boolean) {
     setDetail((prev) => prev && { ...prev, customer, samePhone })
-    closeCustomerForm(true)
+    if (isFormOpen) closeCustomerForm(true)
     onCustomerSaved?.(customer, isOpenRef.current)
   }
 
@@ -243,7 +259,7 @@ export function CustomerPanel({
   }
 
   const { customer, samePhone, upcoming, records, staff, menus } = detail
-  const anyEditing = editingId !== null
+  const anyEditing = editingId !== null || completing !== null
   const editingRecord = records.find((r) => r.id === editingId)
 
   return (
@@ -252,12 +268,12 @@ export function CustomerPanel({
       <div role="status" className="sr-only">
         {customerSaved && '基本情報を保存しました。'}
         {savedId && '施術記録を保存しました。'}
-        {completed && COMPLETED}
+        {completedRecordId && COMPLETED}
       </div>
 
       {/* Below xl the form of a record is shown instead of the customer */}
       <div
-        className={`min-w-0 space-y-6 break-words xl:flex-1 ${PANEL} ${editingRecord ? 'max-xl:hidden' : ''}`}
+        className={`min-w-0 space-y-6 break-words xl:flex-1 ${PANEL} ${editingRecord || completing ? 'max-xl:hidden' : ''}`}
       >
         <div>
           {backLink}
@@ -311,6 +327,7 @@ export function CustomerPanel({
                     onClick={() => {
                       setCustomerSaved(false)
                       setSavedId(null)
+                      onCompletedClose?.()
                       setEditingId('customer')
                     }}
                     disabled={anyEditing}
@@ -357,6 +374,14 @@ export function CustomerPanel({
 
         <section className="@container">
           <h3 className="font-semibold text-gray-800 mb-3 text-sm">施術履歴</h3>
+          {completedRecordId && (
+            <p
+              aria-hidden
+              className="text-sm text-green-700 bg-green-50 border border-green-200 rounded px-3 py-2 mb-3"
+            >
+              {COMPLETED}
+            </p>
+          )}
 
           {records.length === 0 ? (
             <p className="text-sm text-gray-500">施術の記録はまだありません。</p>
@@ -382,6 +407,7 @@ export function CustomerPanel({
                       onEdit={() => {
                         setSavedId(null)
                         setCustomerSaved(false)
+                        onCompletedClose?.()
                         setEditingId(record.id)
                       }}
                     />
@@ -396,22 +422,33 @@ export function CustomerPanel({
       {editingRecord && (
         <div className={`min-w-0 xl:flex-1 ${PANEL}`}>
           <p className="mb-3 break-words text-xl font-semibold text-gray-800 xl:hidden">{customer.nameKana} 様</p>
-          {completed && (
-            <p
-              aria-hidden
-              className="text-sm text-green-700 bg-green-50 border border-green-200 rounded px-3 py-2 mb-3"
-            >
-              {COMPLETED}
-            </p>
-          )}
           <RecordForm
             key={editingRecord.id}
-            slug={slug}
-            record={editingRecord}
+            source={{ record: editingRecord }}
             staff={staff}
             menus={menus}
-            onSaved={handleRecordSaved}
+            save={(body) =>
+              updateTreatmentRecord(slug, editingRecord.id, { ...body, updatedAt: editingRecord.updatedAt })
+            }
+            onSaved={({ record }, isOpen) => handleRecordSaved(record, isOpen)}
             onCancel={() => closeRecordForm(editingRecord.id, false)}
+          />
+        </div>
+      )}
+
+      {completing && (
+        <div className={`min-w-0 xl:flex-1 ${PANEL}`}>
+          <p className="mb-3 break-words text-xl font-semibold text-gray-800 xl:hidden">{customer.nameKana} 様</p>
+          <RecordForm
+            key={completing.id}
+            source={{ reservation: completing }}
+            staff={staff}
+            menus={menus}
+            save={(body, idempotencyKey) =>
+              completeReservation(slug, completing.id, { ...body, version: completing.version, idempotencyKey })
+            }
+            onSaved={({ reservation }, isOpen) => onCompleted?.(reservation, isOpen)}
+            onCancel={() => onCompleteCancel?.()}
           />
         </div>
       )}

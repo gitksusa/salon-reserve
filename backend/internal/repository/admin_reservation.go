@@ -19,8 +19,8 @@ type AdminReservationRepository interface {
 	ListReservationsByDate(ctx context.Context, tenantID string, from time.Time) ([]model.AdminReservation, error)
 	// ListRecentReservations returns the newest web reservations.
 	ListRecentReservations(ctx context.Context, tenantID string) ([]model.AdminReservation, error)
-	// CompleteReservation marks the visit as done and creates its treatment record.
-	CompleteReservation(ctx context.Context, tenantID, reservationID string, version int) (model.AdminReservation, error)
+	// CompleteReservation saves the treatment record and marks the visit as done.
+	CompleteReservation(ctx context.Context, tenantID, reservationID string, input model.CompleteReservationInput) (model.AdminReservation, error)
 	// ReopenReservation undoes CompleteReservation and deletes the treatment record.
 	ReopenReservation(ctx context.Context, tenantID, reservationID string, version int) (model.AdminReservation, error)
 }
@@ -45,8 +45,83 @@ func (r *postgresAdminReservationRepository) ListRecentReservations(ctx context.
 		recentReservationsLimit)
 }
 
-func (r *postgresAdminReservationRepository) CompleteReservation(ctx context.Context, tenantID, reservationID string, version int) (model.AdminReservation, error) {
-	return r.changeStatus(ctx, tenantID, reservationID, version, "confirmed", "completed", createTreatmentRecord)
+func (r *postgresAdminReservationRepository) CompleteReservation(ctx context.Context, tenantID, reservationID string, input model.CompleteReservationInput) (model.AdminReservation, error) {
+	var result model.AdminReservation
+	err := withTenantLock(ctx, r.db, tenantID, func(tx *sql.Tx) error {
+		current, err := getAdminBooking(ctx, tx, tenantID, reservationID)
+		if err != nil {
+			return err
+		}
+		if current.Status == "completed" {
+			// Sent again after the answer was lost. Without a key it is an older record.
+			var savedKey sql.NullString
+			err := tx.QueryRowContext(ctx, `
+				SELECT idempotency_key FROM treatment_records
+				WHERE tenant_id = $1 AND reservation_id = $2 AND deleted_at IS NULL
+			`, tenantID, reservationID).Scan(&savedKey)
+			if err != nil {
+				return err
+			}
+			if savedKey.Valid && savedKey.String == input.IdempotencyKey {
+				result = current
+				return nil
+			}
+			return ErrInvalidStatus
+		}
+		if current.Version != input.Version {
+			return ErrVersionConflict
+		}
+		if current.Status != "confirmed" {
+			return ErrInvalidStatus
+		}
+
+		// A key is for one record only, also after that record was deleted
+		var isUsed bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS(SELECT 1 FROM treatment_records WHERE tenant_id = $1 AND idempotency_key = $2)
+		`, tenantID, input.IdempotencyKey).Scan(&isUsed); err != nil {
+			return err
+		}
+		if isUsed {
+			return ErrInvalidStatus
+		}
+
+		if err := validateStaff(ctx, tx, tenantID, input.StaffID); err != nil {
+			return err
+		}
+		if err := validateMenuIDs(ctx, tx, tenantID, input.Items); err != nil {
+			return err
+		}
+
+		var recordID string
+		if err := tx.QueryRowContext(ctx, `
+			INSERT INTO treatment_records (tenant_id, customer_id, staff_id, reservation_id, visited_on, total_price, content, note, idempotency_key)
+			SELECT tenant_id, customer_id, $3, id, (start_at AT TIME ZONE 'Asia/Tokyo')::date, $4, $5, $6, $7
+			FROM reservations
+			WHERE tenant_id = $1 AND id = $2
+			RETURNING id
+		`, tenantID, reservationID, input.StaffID, input.TotalPrice, input.Content, input.Note, input.IdempotencyKey).Scan(&recordID); err != nil {
+			return err
+		}
+
+		if err := insertRecordItems(ctx, tx, tenantID, recordID, input.Items); err != nil {
+			return err
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE reservations SET status = 'completed', version = version + 1, updated_at = now()
+			WHERE tenant_id = $1 AND id = $2
+		`, tenantID, reservationID); err != nil {
+			return err
+		}
+
+		result, err = getAdminBooking(ctx, tx, tenantID, reservationID)
+		return err
+	})
+	if err != nil {
+		return model.AdminReservation{}, err
+	}
+	return result, nil
 }
 
 func (r *postgresAdminReservationRepository) ReopenReservation(ctx context.Context, tenantID, reservationID string, version int) (model.AdminReservation, error) {
@@ -95,29 +170,6 @@ func (r *postgresAdminReservationRepository) changeStatus(
 	return result, nil
 }
 
-// createTreatmentRecord copies the reservation as it was accepted. The items keep
-// their created_at, which is what their order is based on.
-func createTreatmentRecord(ctx context.Context, tx *sql.Tx, tenantID, reservationID string) error {
-	var recordID string
-	err := tx.QueryRowContext(ctx, `
-		INSERT INTO treatment_records (tenant_id, customer_id, staff_id, reservation_id, visited_on, total_price)
-		SELECT tenant_id, customer_id, staff_id, id, (start_at AT TIME ZONE 'Asia/Tokyo')::date, total_price
-		FROM reservations
-		WHERE tenant_id = $1 AND id = $2
-		RETURNING id
-	`, tenantID, reservationID).Scan(&recordID)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO treatment_record_items (tenant_id, treatment_record_id, menu_id, menu_name, price, duration_minutes, created_at)
-		SELECT tenant_id, $3, menu_id, menu_name, price, duration_minutes, created_at
-		FROM reservation_items
-		WHERE tenant_id = $1 AND reservation_id = $2 AND deleted_at IS NULL
-	`, tenantID, reservationID, recordID)
-	return err
-}
-
 func deleteTreatmentRecord(ctx context.Context, tx *sql.Tx, tenantID, reservationID string) error {
 	_, err := tx.ExecContext(ctx, `
 		UPDATE treatment_record_items i SET deleted_at = now(), updated_at = now()
@@ -154,7 +206,7 @@ func getAdminBooking(ctx context.Context, tx *sql.Tx, tenantID, reservationID st
 func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest string, args ...any) ([]model.AdminReservation, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT r.id, r.kind, r.source, r.status, r.version, r.start_at, r.end_at,
-			s.name, r.is_nominated, COALESCE(c.name_kana, r.guest_name_kana),
+			r.staff_id, s.name, r.is_nominated, COALESCE(c.name_kana, r.guest_name_kana),
 			CASE WHEN c.id IS NULL THEN r.guest_phone ELSE c.phone_number END, r.guest_email,
 			r.contact_method, r.visit_type, r.request_note, r.total_price, r.created_at,
 			r.customer_id, t.id
@@ -179,7 +231,7 @@ func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest st
 		var startAt, endAt, createdAt time.Time
 		if err := rows.Scan(
 			&res.ID, &res.Kind, &res.Source, &res.Status, &res.Version, &startAt, &endAt,
-			&res.StaffName, &res.IsNominated, &res.NameKana, &res.Phone, &res.Email,
+			&res.StaffID, &res.StaffName, &res.IsNominated, &res.NameKana, &res.Phone, &res.Email,
 			&res.ContactMethod, &res.VisitType, &res.RequestNote, &res.TotalPrice, &createdAt,
 			&res.CustomerID, &res.TreatmentRecordID,
 		); err != nil {
@@ -201,7 +253,7 @@ func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest st
 	}
 
 	items, err := q.QueryContext(ctx, `
-		SELECT reservation_id, menu_name, price, duration_minutes
+		SELECT reservation_id, menu_id, menu_name, price, duration_minutes
 		FROM reservation_items
 		WHERE tenant_id = $1 AND reservation_id = ANY($2) AND deleted_at IS NULL
 		ORDER BY created_at, id
@@ -214,7 +266,7 @@ func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest st
 	for items.Next() {
 		var id string
 		var item model.AdminReservationItem
-		if err := items.Scan(&id, &item.Name, &item.Price, &item.DurationMinutes); err != nil {
+		if err := items.Scan(&id, &item.MenuID, &item.Name, &item.Price, &item.DurationMinutes); err != nil {
 			return nil, err
 		}
 		res := &list[index[id]]

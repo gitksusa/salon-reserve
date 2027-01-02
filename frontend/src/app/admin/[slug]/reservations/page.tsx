@@ -4,9 +4,9 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useParams, usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
-  changeReservationStatus,
   listRecentReservations,
   listReservationsByDate,
+  reopenReservation,
   type AdminReservation,
   type CustomerInfo,
   type TreatmentRecord,
@@ -18,8 +18,6 @@ import { CustomerPanel } from '@/components/admin/CustomerPanel'
 import { useCloseOnBlank } from '@/components/admin/useCloseOnBlank'
 import { useIsOpenRef } from '@/components/admin/useIsOpenRef'
 import { useReturnToRow } from '@/components/admin/useReturnToRow'
-
-type Action = 'complete' | 'reopen'
 
 const DAYS = [0, 1, 2, 3, 4, 5, 6]
 
@@ -76,8 +74,10 @@ type RowProps = {
   message: string
   problem: Problem | undefined
   isSelected: boolean
+  isCompleting: boolean // its record is open
   customerHref: string | null
-  onAction: (action: Action) => void
+  onComplete: () => void
+  onReopen: () => void
   onReload: () => void
 }
 
@@ -87,8 +87,10 @@ function ReservationRow({
   message,
   problem,
   isSelected,
+  isCompleting,
   customerHref,
-  onAction,
+  onComplete,
+  onReopen,
   onReload,
 }: RowProps) {
   const when = `${showDate ? jaDate(res.date) : ''}${timeRange(res)}`
@@ -102,9 +104,6 @@ function ReservationRow({
       </li>
     )
   }
-
-  const action: Action | null =
-    res.status === 'confirmed' ? 'complete' : res.status === 'completed' ? 'reopen' : null
 
   return (
     // The link covers the whole row. What can be pressed besides it is above it (z-10).
@@ -138,16 +137,29 @@ function ReservationRow({
             {res.isNominated && '（指名）'}
           </p>
         </div>
-        {action && (
+        {res.status === 'confirmed' && (
           <SecondaryButton
             id={`action-${res.id}`}
             type="button"
-            onClick={() => onAction(action)}
-            tone={action === 'complete' ? 'success' : 'danger'}
+            onClick={onComplete}
+            disabled={isCompleting}
+            tone="success"
             className="relative z-10 mt-2 w-full @lg:mt-0 @lg:mr-6 @lg:w-auto @lg:shrink-0"
             data-leave
           >
-            {action === 'complete' ? '来店完了にする' : '来店完了を取り消す'}
+            来店完了にする
+          </SecondaryButton>
+        )}
+        {res.status === 'completed' && (
+          <SecondaryButton
+            id={`action-${res.id}`}
+            type="button"
+            onClick={onReopen}
+            tone="danger"
+            className="relative z-10 mt-2 w-full @lg:mt-0 @lg:mr-6 @lg:w-auto @lg:shrink-0"
+            data-leave
+          >
+            来店完了を取り消す
           </SecondaryButton>
         )}
       </div>
@@ -204,27 +216,18 @@ function Detail({ label, children }: { label: string; children: string | null })
 
 type ConfirmProps = {
   res: AdminReservation
-  action: Action
-  isEarly: boolean // before the time of the reservation
   submitting: boolean
   onConfirm: (dialog: DialogHandle | null) => void
   onClose: () => void
 }
 
-function ConfirmDialog({ res, action, isEarly, submitting, onConfirm, onClose }: ConfirmProps) {
+function ConfirmDialog({ res, submitting, onConfirm, onClose }: ConfirmProps) {
   const dialogRef = useRef<DialogHandle>(null)
-  const title = action === 'complete' ? '来店完了にしますか？' : '来店完了を取り消しますか？'
-  const note =
-    action === 'complete'
-      ? '予約の内容で施術記録を作ります。'
-      : 'この予約の施術記録は、直した内容も含めて削除されます。'
 
   return (
-    <Dialog ref={dialogRef} label={title} submitting={submitting} onClose={onClose}>
+    <Dialog ref={dialogRef} label="来店完了を取り消しますか？" submitting={submitting} onClose={onClose}>
       <p className="text-sm text-gray-800">
-        {isEarly && 'まだ来店の時刻になっていません。'}
-        {title}
-        {note}
+        来店完了を取り消しますか？この予約の施術記録は、直した内容も含めて削除されます。
       </p>
       <div className="my-4 bg-gray-50 border border-gray-200 rounded px-3 py-2 text-sm text-gray-700 break-words">
         <p className="font-medium">{res.nameKana} 様</p>
@@ -240,7 +243,7 @@ function ConfirmDialog({ res, action, isEarly, submitting, onConfirm, onClose }:
           やめる
         </SecondaryButton>
         <PrimaryButton type="button" onClick={() => onConfirm(dialogRef.current)} disabled={submitting}>
-          {submitting ? '保存しています…' : action === 'complete' ? '来店完了にする' : '取り消す'}
+          {submitting ? '保存しています…' : '取り消す'}
         </PrimaryButton>
       </div>
     </Dialog>
@@ -265,7 +268,7 @@ function Reservations() {
   const from = searchParams.get('from')
   const selectedReservation = searchParams.get('reservation')
   const selectedCustomer = searchParams.get('customer')
-  const selectedRecord = searchParams.get('record')
+  const isCompleting = searchParams.get('complete') === '1'
 
   const [shown, setShown] = useState<Shown | null>(null)
   const [loading, setLoading] = useState(true)
@@ -273,12 +276,16 @@ function Reservations() {
   const [problems, setProblems] = useState<Record<string, Problem>>({})
   // Shown below the button of that reservation
   const [message, setMessage] = useState<{ id: string; text: string } | null>(null)
-  const [confirming, setConfirming] = useState<Omit<ConfirmProps, 'submitting' | 'onConfirm' | 'onClose'> | null>(null)
+  const [confirming, setConfirming] = useState<AdminReservation | null>(null)
   const [submitting, setSubmitting] = useState(false)
   // the reservation whose button gets the focus next
   const [focusId, setFocusId] = useState<string | null>(null)
   // Changing this makes the panel start again, because a record was made or deleted
   const [panelVersion, setPanelVersion] = useState(0)
+  // The reservation whose record is open
+  const [openedVisit, setOpenedVisit] = useState<AdminReservation | null>(null)
+  // The record that was just made. The right side shows a message and moves the focus to it.
+  const [completedRecordId, setCompletedRecordId] = useState<string | null>(null)
   // A button of the list made the panel start again, and keeps the focus
   const [keepFocus, setKeepFocus] = useState(false)
   const requestRef = useRef<AbortController | null>(null)
@@ -321,7 +328,7 @@ function Reservations() {
   }, [focusId])
 
   // The current view and dates, with something else on the right
-  function hrefWith(selection: { reservation?: string | null; customer?: string; record?: string }): string {
+  function hrefWith(selection: { reservation?: string | null; customer?: string | null; complete?: string }): string {
     const params = new URLSearchParams()
     for (const [key, value] of Object.entries({ view: searchParams.get('view'), from, ...selection })) {
       if (value) params.set(key, value)
@@ -330,15 +337,25 @@ function Reservations() {
     return query ? `${pathname}?${query}` : pathname
   }
 
+  // The URL can be old: the visit may be completed by now. Once the record is open it stays,
+  // also when the list is loaded again, so that what was typed is not lost.
+  const isSelectedVisit = (r: AdminReservation) => r.id === selectedReservation && r.customerId === selectedCustomer
+  const completing = !isCompleting
+    ? null
+    : openedVisit && isSelectedVisit(openedVisit)
+      ? openedVisit
+      : (shown?.reservations.find((r) => isSelectedVisit(r) && r.status === 'confirmed') ?? null)
+  useEffect(() => setOpenedVisit(completing), [completing])
+
   useReturnToRow(selectedCustomer ? selectedReservation : null)
   useCloseOnBlank(selectedCustomer ? hrefWith({}) : null)
 
   useEffect(() => {
     setKeepFocus(false)
+    setCompletedRecordId(null)
   }, [selectedCustomer, selectedReservation])
 
-  function openConfirm(res: AdminReservation, action: Action) {
-    const startsAt = Date.parse(`${res.date}T${res.startTime}:00+09:00`)
+  function clearMessages(res: AdminReservation) {
     setMessage(null)
     setFocusId(null)
     setProblems((prev) => {
@@ -346,14 +363,24 @@ function Reservations() {
       delete next[res.id]
       return next
     })
-    setConfirming({ res, action, isEarly: action === 'complete' && Date.now() < startsAt })
+  }
+
+  // Nothing is saved yet: the record opens on the right, and saving it completes the visit
+  function openComplete(res: AdminReservation) {
+    clearMessages(res)
+    router.push(hrefWith({ reservation: res.id, customer: res.customerId, complete: '1' }), { scroll: false })
+  }
+
+  function openReopen(res: AdminReservation) {
+    clearMessages(res)
+    setConfirming(res)
   }
 
   async function handleConfirm(dialog: DialogHandle | null) {
     if (!confirming || submitting) return
-    const { res, action } = confirming
+    const res = confirming
     setSubmitting(true)
-    const result = await changeReservationStatus(slug, res.id, action, res.version)
+    const result = await reopenReservation(slug, res.id, res.version)
     // The browser can go back while the dialog is open
     if (!isOpenRef.current) return
     setSubmitting(false)
@@ -375,20 +402,11 @@ function Reservations() {
     )
 
     if (updated.customerId === selectedCustomer) {
+      setCompletedRecordId(null)
       setPanelVersion((v) => v + 1)
       setKeepFocus(true)
     }
-    if (action === 'complete' && updated.customerId && updated.treatmentRecordId) {
-      router.push(
-        hrefWith({ reservation: updated.id, customer: updated.customerId, record: updated.treatmentRecordId }),
-        { scroll: false },
-      )
-      return
-    }
-    setMessage({
-      id: updated.id,
-      text: action === 'complete' ? '来店完了にしました。' : '来店完了を取り消しました。',
-    })
+    setMessage({ id: updated.id, text: '来店完了を取り消しました。' })
     setFocusId(updated.id)
   }
 
@@ -406,6 +424,26 @@ function Reservations() {
           ),
         },
     )
+  }
+
+  function handleCompleted(updated: AdminReservation, isOpen: boolean) {
+    reloadIfOld(isOpen)
+    if (!isOpen) return
+    setShown(
+      (prev) =>
+        prev && {
+          ...prev,
+          reservations: prev.reservations.map((r) => (r.id === updated.id ? updated : r)),
+        },
+    )
+    setOpenedVisit(null)
+    setCompletedRecordId(updated.treatmentRecordId)
+    setPanelVersion((v) => v + 1)
+    closeComplete()
+  }
+
+  function closeComplete() {
+    router.replace(hrefWith({ reservation: selectedReservation, customer: selectedCustomer }), { scroll: false })
   }
 
   // Undoing the visit needs the version that the save has just made
@@ -436,10 +474,13 @@ function Reservations() {
       message={message?.id === res.id ? message.text : ''}
       problem={problems[res.id]}
       isSelected={!!selectedCustomer && res.id === selectedReservation}
+      isCompleting={res.id === completing?.id}
       customerHref={res.customerId && hrefWith({ reservation: res.id, customer: res.customerId })}
-      onAction={(action) => openConfirm(res, action)}
+      onComplete={() => openComplete(res)}
+      onReopen={() => openReopen(res)}
       onReload={async () => {
         // The right side too: what someone else wrote must be seen before it is deleted
+        setCompletedRecordId(null)
         setPanelVersion((v) => v + 1)
         setKeepFocus(true)
         await load()
@@ -516,14 +557,11 @@ function Reservations() {
             }
             customerHref={(id) => hrefWith({ reservation: selectedReservation, customer: id })}
             focusName={!keepFocus}
-            newRecordId={selectedRecord}
-            onRecordOpened={() =>
-              window.history.replaceState(
-                null,
-                '',
-                hrefWith({ reservation: selectedReservation, customer: selectedCustomer }),
-              )
-            }
+            completing={completing}
+            onCompleteCancel={closeComplete}
+            completedRecordId={completedRecordId}
+            onCompletedClose={() => setCompletedRecordId(null)}
+            onCompleted={handleCompleted}
             onCustomerSaved={handleCustomerSaved}
             onRecordSaved={handleRecordSaved}
           />
@@ -532,7 +570,7 @@ function Reservations() {
 
       {confirming && (
         <ConfirmDialog
-          {...confirming}
+          res={confirming}
           submitting={submitting}
           onConfirm={handleConfirm}
           onClose={() => setConfirming(null)}

@@ -56,7 +56,7 @@ func TestTreatmentRecord_UpdateAllFields(t *testing.T) {
 	e.exec(t, `UPDATE reservations SET request_note = 'ご要望', total_price = 9900 WHERE id = $1`, resvID)
 	e.addItem(t, resvID, "もとのメニュー", 9900, 60, jan(1, 0, 0))
 	r8 := e.router(jan(8, 12, 0), false)
-	res := decodeAdminResv(t, e.post(t, r8, resvID, "complete", 1))
+	res := decodeAdminResv(t, e.complete(t, r8, resvID, 1))
 	require.NotNil(t, res.TreatmentRecordID)
 	recID := *res.TreatmentRecordID
 
@@ -140,7 +140,9 @@ func (e *adminResvEnv) completeForRecord(t *testing.T, start time.Time, itemName
 	t.Helper()
 	id := e.book(t, start)
 	e.addItem(t, id, itemName, 5500, 60, jan(1, 0, 0))
-	res := decodeAdminResv(t, e.post(t, e.router(start, false), id, "complete", 1))
+	res := decodeAdminResv(t, e.completeWithKey(t, e.router(start, false), id, 1, e.nextKey(), map[string]any{
+		"items": []any{map[string]any{"menuId": e.menuID, "name": itemName, "price": 5500, "durationMinutes": 60}},
+	}))
 	require.NotNil(t, res.TreatmentRecordID)
 	return *res.TreatmentRecordID
 }
@@ -298,7 +300,7 @@ func TestTreatmentRecord_AfterReopen(t *testing.T) {
 	r8 := e.router(jan(8, 12, 0), false)
 	cr := newCustomerRouter(t, e, jan(8, 12, 0), false)
 
-	res := decodeAdminResv(t, e.post(t, r8, resvID, "complete", 1))
+	res := decodeAdminResv(t, e.complete(t, r8, resvID, 1))
 	require.NotNil(t, res.TreatmentRecordID)
 	oldRecID := *res.TreatmentRecordID
 
@@ -306,7 +308,7 @@ func TestTreatmentRecord_AfterReopen(t *testing.T) {
 	w := e.updateRecord(t, cr, oldRecID, map[string]any{"staffId": e.staffID, "items": []any{}})
 	assert.Equal(t, http.StatusNotFound, w.Code)
 
-	res2 := decodeAdminResv(t, e.post(t, r8, resvID, "complete", 3))
+	res2 := decodeAdminResv(t, e.complete(t, r8, resvID, 3))
 	require.NotNil(t, res2.TreatmentRecordID)
 	newRecID := *res2.TreatmentRecordID
 	assert.NotEqual(t, oldRecID, newRecID)
@@ -327,7 +329,7 @@ func TestTreatmentRecord_RollbackOnFailure(t *testing.T) {
 	e.exec(t, `UPDATE reservations SET request_note = 'ひみつの要望' WHERE id = $1`, resvID)
 	e.exec(t, `UPDATE customers SET name = 'テスト 氏名' WHERE id = $1`, e.customerID)
 	r8 := e.router(jan(8, 12, 0), false)
-	res := decodeAdminResv(t, e.post(t, r8, resvID, "complete", 1))
+	res := decodeAdminResv(t, e.complete(t, r8, resvID, 1))
 	require.NotNil(t, res.TreatmentRecordID)
 	recID := *res.TreatmentRecordID
 
@@ -420,7 +422,7 @@ func TestTreatmentRecord_ReopenAfterChange(t *testing.T) {
 	otherID := e.book(t, jan(8, 12, 0))
 	r := e.router(jan(8, 12, 0), false)
 	cr := newCustomerRouter(t, e, jan(8, 12, 0), false)
-	opened := decodeAdminResv(t, e.post(t, r, resvID, "complete", 1))
+	opened := decodeAdminResv(t, e.complete(t, r, resvID, 1))
 
 	saved := decodeTreatmentRecord(t, e.updateRecord(t, cr, *opened.TreatmentRecordID, map[string]any{
 		"staffId": e.staffID, "content": "ほかの人が書いた内容", "items": []any{}}))

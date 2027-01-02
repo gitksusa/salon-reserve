@@ -135,6 +135,60 @@ func NewTreatmentRecordRepository(db *sql.DB) TreatmentRecordRepository {
 	return &postgresTreatmentRecordRepository{db: db}
 }
 
+// validateStaff checks that the staff member exists (and is not deleted) for the tenant.
+func validateStaff(ctx context.Context, tx *sql.Tx, tenantID, staffID string) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM staff WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL)
+	`, tenantID, staffID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrStaffNotFound
+	}
+	return nil
+}
+
+// validateMenuIDs checks that all referenced menu IDs exist for the tenant.
+func validateMenuIDs(ctx context.Context, tx *sql.Tx, tenantID string, items []model.TreatmentRecordItemInput) error {
+	menuIDSet := map[string]bool{}
+	for _, item := range items {
+		if item.MenuID != nil {
+			menuIDSet[*item.MenuID] = true
+		}
+	}
+	if len(menuIDSet) == 0 {
+		return nil
+	}
+	uniqueMenuIDs := make([]string, 0, len(menuIDSet))
+	for id := range menuIDSet {
+		uniqueMenuIDs = append(uniqueMenuIDs, id)
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT count(*) FROM menus WHERE tenant_id = $1 AND id = ANY($2)
+	`, tenantID, pq.Array(uniqueMenuIDs)).Scan(&count); err != nil {
+		return err
+	}
+	if count != len(uniqueMenuIDs) {
+		return ErrMenuNotFound
+	}
+	return nil
+}
+
+// insertRecordItems inserts items for a treatment record.
+func insertRecordItems(ctx context.Context, tx *sql.Tx, tenantID, recordID string, items []model.TreatmentRecordItemInput) error {
+	for _, item := range items {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO treatment_record_items (tenant_id, treatment_record_id, menu_id, menu_name, price, duration_minutes, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())
+		`, tenantID, recordID, item.MenuID, item.Name, item.Price, item.DurationMinutes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *postgresTreatmentRecordRepository) UpdateTreatmentRecord(ctx context.Context, tenantID, recordID string, input model.TreatmentRecordInput) (model.TreatmentRecord, error) {
 	var result model.TreatmentRecord
 	err := withTenantLock(ctx, r.db, tenantID, func(tx *sql.Tx) error {
@@ -155,37 +209,11 @@ func (r *postgresTreatmentRecordRepository) UpdateTreatmentRecord(ctx context.Co
 			return ErrVersionConflict
 		}
 
-		var staffExists bool
-		if err := tx.QueryRowContext(ctx, `
-			SELECT EXISTS(SELECT 1 FROM staff WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL)
-		`, tenantID, input.StaffID).Scan(&staffExists); err != nil {
+		if err := validateStaff(ctx, tx, tenantID, input.StaffID); err != nil {
 			return err
 		}
-		if !staffExists {
-			return ErrStaffNotFound
-		}
-
-		menuIDSet := map[string]bool{}
-		for _, item := range input.Items {
-			if item.MenuID != nil {
-				menuIDSet[*item.MenuID] = true
-			}
-		}
-		uniqueMenuIDs := make([]string, 0, len(menuIDSet))
-		for id := range menuIDSet {
-			uniqueMenuIDs = append(uniqueMenuIDs, id)
-		}
-		if len(uniqueMenuIDs) > 0 {
-			var count int
-			if err := tx.QueryRowContext(ctx, `
-				SELECT count(*) FROM menus
-				WHERE tenant_id = $1 AND id = ANY($2)
-			`, tenantID, pq.Array(uniqueMenuIDs)).Scan(&count); err != nil {
-				return err
-			}
-			if count != len(uniqueMenuIDs) {
-				return ErrMenuNotFound
-			}
+		if err := validateMenuIDs(ctx, tx, tenantID, input.Items); err != nil {
+			return err
 		}
 
 		if _, err := tx.ExecContext(ctx, `
@@ -214,13 +242,8 @@ func (r *postgresTreatmentRecordRepository) UpdateTreatmentRecord(ctx context.Co
 			return err
 		}
 
-		for _, item := range input.Items {
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO treatment_record_items (tenant_id, treatment_record_id, menu_id, menu_name, price, duration_minutes, created_at)
-				VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())
-			`, tenantID, recordID, item.MenuID, item.Name, item.Price, item.DurationMinutes); err != nil {
-				return err
-			}
+		if err := insertRecordItems(ctx, tx, tenantID, recordID, input.Items); err != nil {
+			return err
 		}
 
 		var rerr error

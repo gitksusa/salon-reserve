@@ -2,11 +2,12 @@
 
 import { useEffect, useRef, useState } from 'react'
 import {
-  updateTreatmentRecord,
   type AdminMenuRef,
+  type AdminReservation,
   type AdminStaffRef,
+  type ApiResult,
   type TreatmentRecord,
-  type TreatmentRecordBody,
+  type TreatmentRecordItem,
 } from '@/lib/admin/api'
 import { normalizeNumeric, isIntegerBetween, sanitizeText, sanitizeName } from '@/lib/admin/input'
 import { formatJaDate, weekdayFromDate } from '@/lib/booking/dates'
@@ -21,6 +22,7 @@ import {
   inputStyle,
   type DialogHandle,
 } from '@/components/admin/ui'
+import { useIsOpenRef } from '@/components/admin/useIsOpenRef'
 import { useLeaveWarning } from '@/components/admin/useLeaveWarning'
 
 function jaDate(date: string): string {
@@ -74,6 +76,22 @@ function initialForm(record: TreatmentRecord): FormState {
   }
 }
 
+function initialFormFromReservation(res: AdminReservation): FormState {
+  return {
+    staffId: res.staffId,
+    totalPrice: String(res.totalPrice),
+    content: '',
+    note: '',
+    items: res.menus.map((m, key) => ({
+      key,
+      menuId: m.menuId,
+      name: m.name,
+      price: String(m.price),
+      durationMinutes: m.durationMinutes,
+    })),
+  }
+}
+
 const isPrice = (s: string) => isIntegerBetween(normalizeNumeric(s), 0, 1_000_000)
 // The largest total that the items can have
 const isTotal = (s: string) => isIntegerBetween(normalizeNumeric(s), 0, MAX_ITEMS * 1_000_000)
@@ -94,10 +112,17 @@ function validate(form: FormState): FormErrors {
   return errors
 }
 
-function toBody(form: FormState, updatedAt: string): TreatmentRecordBody {
+export type RecordFormBody = {
+  staffId: string
+  totalPrice: number | null
+  content: string | null
+  note: string | null
+  items: TreatmentRecordItem[]
+}
+
+function toBody(form: FormState): RecordFormBody {
   const total = normalizeNumeric(form.totalPrice)
   return {
-    updatedAt,
     staffId: form.staffId,
     totalPrice: total === '' ? null : Number(total),
     content: sanitizeText(form.content) || null,
@@ -111,12 +136,14 @@ function toBody(form: FormState, updatedAt: string): TreatmentRecordBody {
   }
 }
 
-function recordApiErrorToMessage(status: number): string {
+function recordApiErrorToMessage(status: number, isNew: boolean): string {
   switch (status) {
     case 401:
       return LOGIN_EXPIRED
     case 404:
-      return '施術記録が見つかりませんでした。来店完了が取り消された可能性があります。画面を読み込み直してください。'
+      return isNew
+        ? '予約が見つかりませんでした。画面を読み込み直してください。'
+        : '施術記録が見つかりませんでした。来店完了が取り消された可能性があります。画面を読み込み直してください。'
     case 409:
       return 'ほかの画面で変更されています。入力した内容を控えてから、画面を読み込み直してください。'
     case 503:
@@ -126,25 +153,38 @@ function recordApiErrorToMessage(status: number): string {
   }
 }
 
-type RecordFormProps = {
-  slug: string
-  record: TreatmentRecord
+type RecordFormProps<T> = {
+  // A record to edit, or the reservation whose visit is completed by saving
+  source: { record: TreatmentRecord } | { reservation: AdminReservation }
   staff: AdminStaffRef[]
   menus: AdminMenuRef[]
-  onSaved: (updated: TreatmentRecord) => void
+  // The key is the same only when exactly the same content is sent again
+  save: (body: RecordFormBody, idempotencyKey: string) => Promise<ApiResult<T>>
+  // isOpen is false when the form was closed while it was being saved
+  onSaved: (saved: T, isOpen: boolean) => void
   onCancel: () => void
 }
 
-export function RecordForm({ slug, record, staff, menus, onSaved, onCancel }: RecordFormProps) {
-  const [initial] = useState(() => initialForm(record))
+// Give it another key for another record or reservation, so that no input is carried over.
+export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: RecordFormProps<T>) {
+  // Kept as it was opened: saving with a newer version than the input would overwrite others
+  const [{ source, save }] = useState(props)
+  const isNew = 'reservation' in source
+  const current = isNew ? source.reservation : source.record
+  const [initial] = useState(() =>
+    isNew ? initialFormFromReservation(source.reservation) : initialForm(source.record),
+  )
+  const isEarly = isNew && Date.now() < Date.parse(`${source.reservation.date}T${source.reservation.startTime}:00+09:00`)
   const [form, setForm] = useState(initial)
+  const sentRef = useRef({ content: '', key: '' })
+  const isOpenRef = useIsOpenRef()
   const [errors, setErrors] = useState<FormErrors>({})
   const [apiError, setApiError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [menuId, setMenuId] = useState(menus[0]?.id ?? '')
   const [focusId, setFocusId] = useState<string | null>(null)
-  const nextKey = useRef(record.items.length)
+  const nextKey = useRef(initial.items.length)
   const boxRef = useRef<HTMLDivElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const dialogRef = useRef<DialogHandle>(null)
@@ -158,11 +198,11 @@ export function RecordForm({ slug, record, staff, menus, onSaved, onCancel }: Re
   )
   const isDifferent = isTotal(form.totalPrice) && Number(normalizeNumeric(form.totalPrice)) !== itemsTotal
   // Someone who no longer takes bookings can still be the one of an old record
-  const staffOptions = staff.some((s) => s.id === record.staffId)
+  const staffOptions = staff.some((s) => s.id === current.staffId)
     ? staff
-    : [{ id: record.staffId, name: record.staffName }, ...staff]
+    : [{ id: current.staffId, name: current.staffName }, ...staff]
 
-  useLeaveWarning(dirty)
+  useLeaveWarning(dirty, submitting)
 
   useEffect(() => {
     headingRef.current?.focus()
@@ -216,15 +256,19 @@ export function RecordForm({ slug, record, staff, menus, onSaved, onCancel }: Re
     setApiError('')
     if (Object.keys(found).length > 0) return
 
+    const body = toBody(form)
+    const content = JSON.stringify(body)
+    if (content !== sentRef.current.content) sentRef.current = { content, key: crypto.randomUUID() }
+
     setSubmitting(true)
-    const result = await updateTreatmentRecord(slug, record.id, toBody(form, record.updatedAt))
+    const result = await save(body, sentRef.current.key)
     setSubmitting(false)
     if (result.ok) {
-      onSaved(result.data.record)
-    } else if (result.status === 400 && result.fields.length > 0) {
+      onSaved(result.data, isOpenRef.current)
+    } else if (result.status === 400 && result.fields.some((f) => SERVER_ERRORS[f])) {
       setErrors(Object.fromEntries(result.fields.map((f) => [f, SERVER_ERRORS[f]])))
     } else {
-      setApiError(recordApiErrorToMessage(result.status))
+      setApiError(recordApiErrorToMessage(result.status, isNew))
       setFocusId(id('save'))
     }
   }
@@ -243,8 +287,15 @@ export function RecordForm({ slug, record, staff, menus, onSaved, onCancel }: Re
   return (
     <div ref={boxRef} className="border border-gray-200 rounded-xl px-4 py-4 bg-white space-y-4">
       <h4 ref={headingRef} tabIndex={-1} className="font-medium text-gray-800 text-sm">
-        {jaDate(record.visitedOn)}
+        {jaDate(isNew ? source.reservation.date : source.record.visitedOn)}
       </h4>
+
+      {isNew && (
+        <p className="text-sm text-blue-800 bg-blue-50 rounded-lg px-3 py-2">
+          {isEarly && 'まだ来店の時刻になっていません。'}
+          予約と違う所を直して保存すると、来店完了になります。
+        </p>
+      )}
 
       <Field id={id('staffId')} label="担当" required error={errors.staffId}>
         <select
@@ -405,7 +456,7 @@ export function RecordForm({ slug, record, staff, menus, onSaved, onCancel }: Re
           やめる
         </SecondaryButton>
         <PrimaryButton id={id('save')} type="button" onClick={handleSave} disabled={submitting}>
-          {submitting ? '保存しています…' : '保存する'}
+          {submitting ? '保存しています…' : isNew ? '保存して来店完了にする' : '保存する'}
         </PrimaryButton>
       </div>
 

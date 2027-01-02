@@ -294,6 +294,7 @@ func TestCustomerGet_AllFields(t *testing.T) {
 
 	laterID := e.book(t, jan(6, 10, 0))
 	futureID := e.book(t, jan(5, 10, 0))
+	e.addItem(t, futureID, "メニュー", 5500, 60, jan(1, 0, 0))
 	nowID := e.book(t, jan(5, 8, 30)) // not over yet at 9:00
 	endedID := e.book(t, jan(5, 7, 0))
 	e.exec(t, `UPDATE reservations SET end_at = $1 WHERE id = $2`, jan(5, 8, 30), endedID)
@@ -343,6 +344,9 @@ func TestCustomerGet_AllFields(t *testing.T) {
 	assert.Equal(t, "メモ", *detail.Customer.Note)
 
 	assert.Equal(t, []string{nowID, futureID, laterID}, adminResvList{Reservations: detail.Upcoming}.ids())
+	assert.Equal(t, e.staffID, detail.Upcoming[1].StaffID)
+	require.Len(t, detail.Upcoming[1].Menus, 1)
+	assert.Equal(t, &e.menuID, detail.Upcoming[1].Menus[0].MenuID)
 	assert.Equal(t, []model.AdminStaffRef{{ID: e.staffID, Name: "スタッフ"}, {ID: staff2, Name: "スタッフ2"}}, detail.Staff)
 	assert.Equal(t, []model.AdminMenuRef{
 		{ID: e.menuID, Name: "ワンカラー", Price: 5500, DurationMinutes: 60},
@@ -414,7 +418,7 @@ func TestCustomer_MaskRequestNote(t *testing.T) {
 		if !tc.mask {
 			version = 4
 		}
-		done := decodeAdminResv(t, e.post(t, admin, doneID, "complete", version))
+		done := decodeAdminResv(t, e.complete(t, admin, doneID, version))
 		assert.Equal(t, tc.want, *done.RequestNote)
 
 		detail := decodeCustomer(t, doGetCustomer(t, r, "shop", e.token, e.customerID))
@@ -974,7 +978,7 @@ func TestUpdateCustomer_StartEndTime(t *testing.T) {
 	resvID := e.book(t, jan(5, 10, 0))
 	e.exec(t, `UPDATE reservations SET start_at = $1, end_at = $2 WHERE id = $3`, start, end, resvID)
 	r8 := e.router(jan(5, 10, 0), false)
-	res := decodeAdminResv(t, e.post(t, r8, resvID, "complete", 1))
+	res := decodeAdminResv(t, e.complete(t, r8, resvID, 1))
 	require.NotNil(t, res.TreatmentRecordID)
 	recID := *res.TreatmentRecordID
 
