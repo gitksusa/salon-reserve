@@ -86,6 +86,35 @@ func (h *TreatmentRecordHandler) respondError(c *gin.Context, tenantID string, e
 	}
 }
 
+// parseTreatmentRecordContent parses the content fields shared between the update
+// and complete endpoints. It returns field-level errors as a slice of names.
+func parseTreatmentRecordContent(raw map[string]json.RawMessage) (model.TreatmentRecordContent, []string) {
+	var content model.TreatmentRecordContent
+	var fields []string
+	var err error
+	if content.StaffID, err = parseUUIDField(raw["staffId"]); err != nil {
+		fields = append(fields, "staffId")
+	}
+	if raw["totalPrice"] != nil {
+		if price, ok := parsePriceUpTo(raw["totalPrice"], maxRecordItems*maxPrice); ok {
+			content.TotalPrice = &price
+		} else {
+			fields = append(fields, "totalPrice")
+		}
+	}
+	var ok bool
+	if content.Content, ok = parseRecordText(raw["content"]); !ok {
+		fields = append(fields, "content")
+	}
+	if content.Note, ok = parseRecordText(raw["note"]); !ok {
+		fields = append(fields, "note")
+	}
+	if content.Items, ok = parseRecordItems(raw["items"]); !ok {
+		fields = append(fields, "items")
+	}
+	return content, fields
+}
+
 // validateTreatmentRecordRequest returns the input, or the names of the fields
 // that are wrong, or an error when the body as a whole cannot be read.
 func validateTreatmentRecordRequest(r *http.Request) (model.TreatmentRecordInput, []string, error) {
@@ -95,27 +124,9 @@ func validateTreatmentRecordRequest(r *http.Request) (model.TreatmentRecordInput
 		return input, nil, err
 	}
 
-	var fields []string
-	if input.StaffID, err = parseUUIDField(raw["staffId"]); err != nil {
-		fields = append(fields, "staffId")
-	}
-	if raw["totalPrice"] != nil {
-		if price, ok := parsePriceUpTo(raw["totalPrice"], maxRecordItems*maxPrice); ok {
-			input.TotalPrice = &price
-		} else {
-			fields = append(fields, "totalPrice")
-		}
-	}
-	var ok bool
-	if input.Content, ok = parseRecordText(raw["content"]); !ok {
-		fields = append(fields, "content")
-	}
-	if input.Note, ok = parseRecordText(raw["note"]); !ok {
-		fields = append(fields, "note")
-	}
-	if input.Items, ok = parseRecordItems(raw["items"]); !ok {
-		fields = append(fields, "items")
-	}
+	content, fields := parseTreatmentRecordContent(raw)
+	input.TreatmentRecordContent = content
+
 	if raw["updatedAt"] == nil || json.Unmarshal(raw["updatedAt"], &input.UpdatedAt) != nil {
 		fields = append(fields, "updatedAt")
 	}

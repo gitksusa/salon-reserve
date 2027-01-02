@@ -158,9 +158,10 @@ type ReservationItem struct {
 
 // AdminReservationItem is a menu item returned in the admin reservation API.
 type AdminReservationItem struct {
-	Name            string `json:"name"`
-	Price           int    `json:"price"`
-	DurationMinutes int    `json:"durationMinutes"`
+	MenuID          *string `json:"menuId"`
+	Name            string  `json:"name"`
+	Price           int     `json:"price"`
+	DurationMinutes int     `json:"durationMinutes"`
 }
 
 // AdminReservation is a reservation returned in the admin reservation API.
@@ -173,6 +174,7 @@ type AdminReservation struct {
 	Date              string                 `json:"date"`
 	StartTime         string                 `json:"startTime"`
 	EndTime           string                 `json:"endTime"`
+	StaffID           string                 `json:"staffId"`
 	StaffName         string                 `json:"staffName"`
 	IsNominated       bool                   `json:"isNominated"`
 	NameKana          *string                `json:"nameKana"`
@@ -306,14 +308,27 @@ type AdminMenuRef struct {
 	DurationMinutes int    `json:"durationMinutes"`
 }
 
-// TreatmentRecordInput holds validated inputs for treatment record update.
-type TreatmentRecordInput struct {
-	UpdatedAt  string // what the record had when it was opened
+// TreatmentRecordContent holds the treatment-record content fields shared by
+// the update and complete endpoints.
+type TreatmentRecordContent struct {
 	StaffID    string
 	TotalPrice *int
 	Content    *string
 	Note       *string
 	Items      []TreatmentRecordItemInput
+}
+
+// TreatmentRecordInput holds validated inputs for treatment record update.
+type TreatmentRecordInput struct {
+	UpdatedAt string // what the record had when it was opened
+	TreatmentRecordContent
+}
+
+// CompleteReservationInput holds validated inputs for completing a reservation.
+type CompleteReservationInput struct {
+	Version        int
+	IdempotencyKey string
+	TreatmentRecordContent
 }
 
 // TreatmentRecordItemInput holds one item in a treatment record update.

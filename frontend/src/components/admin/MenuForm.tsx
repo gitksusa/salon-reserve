@@ -101,7 +101,7 @@ export function MenuForm({ slug, menu, listHref, isSaved, onChange, onSaved }: M
   const [apiError, setApiError] = useState('')
   const title = menu ? 'メニューを編集' : 'メニューを追加'
 
-  useLeaveWarning(JSON.stringify(values) !== JSON.stringify(initial))
+  useLeaveWarning(JSON.stringify(values) !== JSON.stringify(initial), submitting)
 
   useEffect(() => {
     headingRef.current?.focus()

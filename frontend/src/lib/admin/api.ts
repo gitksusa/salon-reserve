@@ -17,6 +17,7 @@ export type MenuBody = {
 }
 
 export type AdminReservationItem = {
+  menuId: string | null
   name: string
   price: number
   durationMinutes: number
@@ -31,6 +32,7 @@ export type AdminReservation = {
   date: string
   startTime: string
   endTime: string
+  staffId: string
   staffName: string
   isNominated: boolean
   nameKana: string | null
@@ -48,7 +50,7 @@ export type AdminReservation = {
 
 type ApiOk<T> = { ok: true; data: T }
 type ApiErr = { ok: false; status: number; error: string; fields: string[] }
-type ApiResult<T> = ApiOk<T> | ApiErr
+export type ApiResult<T> = ApiOk<T> | ApiErr
 
 async function apiFetch<T>(
   path: string,
@@ -324,15 +326,39 @@ export async function updateTreatmentRecord(
   )
 }
 
-// "complete" marks the visit as done, "reopen" undoes it
-export async function changeReservationStatus(
+export type CompleteReservationBody = {
+  version: number
+  idempotencyKey: string
+  staffId: string
+  totalPrice: number | null
+  content: string | null
+  note: string | null
+  items: TreatmentRecordItem[]
+}
+
+export async function completeReservation(
   slug: string,
   reservationId: string,
-  action: 'complete' | 'reopen',
+  body: CompleteReservationBody,
+): Promise<ApiResult<{ reservation: AdminReservation }>> {
+  return apiFetch<{ reservation: AdminReservation }>(
+    `/api/admin/tenants/${encodeURIComponent(slug)}/reservations/${encodeURIComponent(reservationId)}/complete`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      staysOn401: true,
+    },
+  )
+}
+
+export async function reopenReservation(
+  slug: string,
+  reservationId: string,
   version: number,
 ): Promise<ApiResult<{ reservation: AdminReservation }>> {
   return apiFetch<{ reservation: AdminReservation }>(
-    `/api/admin/tenants/${encodeURIComponent(slug)}/reservations/${encodeURIComponent(reservationId)}/${action}`,
+    `/api/admin/tenants/${encodeURIComponent(slug)}/reservations/${encodeURIComponent(reservationId)}/reopen`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

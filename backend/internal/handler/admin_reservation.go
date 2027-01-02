@@ -78,8 +78,52 @@ func (h *AdminReservationHandler) respondList(c *gin.Context, op string, list []
 	c.JSON(http.StatusOK, body)
 }
 
+var completeFields = []string{"version", "idempotencyKey", "staffId", "totalPrice", "content", "note", "items"}
+
 func (h *AdminReservationHandler) CompleteReservation(c *gin.Context) {
-	h.changeStatus(c, "CompleteReservation", h.repo.CompleteReservation)
+	reservationID := c.Param("reservationId")
+	if !uuidRe.MatchString(reservationID) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+
+	raw, err := readJSONBodyUpTo(c.Request, completeFields, maxRecordBytes)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "fields": []string{}})
+		return
+	}
+
+	var input model.CompleteReservationInput
+	var fields []string
+
+	if raw["version"] == nil || json.Unmarshal(raw["version"], &input.Version) != nil || input.Version < 1 {
+		fields = append(fields, "version")
+	}
+	if idk, uerr := parseUUIDField(raw["idempotencyKey"]); uerr != nil {
+		fields = append(fields, "idempotencyKey")
+	} else {
+		input.IdempotencyKey = idk
+	}
+	content, contentFields := parseTreatmentRecordContent(raw)
+	input.TreatmentRecordContent = content
+	fields = append(fields, contentFields...)
+
+	if len(fields) > 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "fields": fields})
+		return
+	}
+
+	tenant := c.MustGet(middleware.ContextKeyTenant).(*model.Tenant)
+	res, err := h.repo.CompleteReservation(ctx, tenant.ID, reservationID, input)
+	if err != nil {
+		h.respondError(c, "CompleteReservation", err)
+		return
+	}
+	h.applyMask(&res)
+	c.JSON(http.StatusOK, gin.H{"reservation": res})
 }
 
 func (h *AdminReservationHandler) ReopenReservation(c *gin.Context) {
@@ -128,6 +172,10 @@ func (h *AdminReservationHandler) respondError(c *gin.Context, op string, err er
 		c.JSON(http.StatusConflict, gin.H{"error": "version conflict"})
 	case errors.Is(err, repository.ErrInvalidStatus):
 		c.JSON(http.StatusConflict, gin.H{"error": "invalid status"})
+	case errors.Is(err, repository.ErrStaffNotFound):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "fields": []string{"staffId"}})
+	case errors.Is(err, repository.ErrMenuNotFound):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "fields": []string{"items"}})
 	case errors.Is(err, repository.ErrBusy):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "busy"})
 	default:

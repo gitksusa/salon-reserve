@@ -14,6 +14,7 @@ import {
   inputStyle,
   type DialogHandle,
 } from '@/components/admin/ui'
+import { useIsOpenRef } from '@/components/admin/useIsOpenRef'
 import { useLeaveWarning } from '@/components/admin/useLeaveWarning'
 
 type FormState = {
@@ -76,7 +77,8 @@ function apiErrorToMessage(status: number, error: string): string {
 type Props = {
   slug: string
   customer: CustomerInfo
-  onSaved: (customer: CustomerInfo, samePhone: CustomerSamePhone[]) => void
+  // isOpen is false when the form was closed while it was being saved
+  onSaved: (customer: CustomerInfo, samePhone: CustomerSamePhone[], isOpen: boolean) => void
   onCancel: () => void
 }
 
@@ -91,6 +93,7 @@ export function CustomerForm({ slug, customer, onSaved, onCancel }: Props) {
   const boxRef = useRef<HTMLDivElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const dialogRef = useRef<DialogHandle>(null)
+  const isOpenRef = useIsOpenRef()
 
   const id = (name: string) => `customer-${name}`
   const dirty = JSON.stringify(form) !== JSON.stringify(initial)
@@ -98,7 +101,7 @@ export function CustomerForm({ slug, customer, onSaved, onCancel }: Props) {
   const phoneChanged = form.phone !== initial.phone
   const emailChanged = form.email !== initial.email
 
-  useLeaveWarning(dirty)
+  useLeaveWarning(dirty, submitting)
 
   useEffect(() => {
     headingRef.current?.focus()
@@ -188,7 +191,7 @@ export function CustomerForm({ slug, customer, onSaved, onCancel }: Props) {
     setSubmitting(false)
 
     if (result.ok) {
-      onSaved(result.data.customer, result.data.samePhone)
+      onSaved(result.data.customer, result.data.samePhone, isOpenRef.current)
       return
     }
     const rejected: FormErrors = Object.assign({}, ...result.fields.map((f) => SERVER_ERRORS[f]))
