@@ -30,6 +30,11 @@ export function formatJaYearDate(dateStr: string, weekday: number): string {
   return `${y}年${m}月${d}日（${WEEKDAY_JA[weekday] ?? ''}）`
 }
 
+// formatCounselingDate formats a date as "2027/1/7"
+export function formatCounselingDate(dateStr: string): string {
+  return dateStr.split('-').map(Number).join('/')
+}
+
 // formatTimeRange returns "10:00〜11:00"
 export function formatTimeRange(startTime: string, durationMinutes: number): string {
   const timeParts = startTime.split(':')

@@ -19,12 +19,12 @@ import (
 	"github.com/gitksusa/salon-reserve/backend/internal/repository"
 )
 
-// maxRecordBytes is enough for the longest texts and 20 items.
-const maxRecordBytes = 32 * 1024
+// maxRecordBytes is enough for the longest texts (3 × 2000 chars) and 20 items.
+const maxRecordBytes = 40 * 1024
 
 const maxRecordItems = 20
 
-var recordFields = []string{"staffId", "totalPrice", "content", "note", "items", "updatedAt"}
+var recordFields = []string{"staffId", "totalPrice", "content", "note", "counselingNote", "items", "updatedAt"}
 var recordItemFields = []string{"menuId", "name", "price", "durationMinutes"}
 
 type TreatmentRecordHandler struct {
@@ -86,8 +86,10 @@ func (h *TreatmentRecordHandler) respondError(c *gin.Context, tenantID string, e
 	}
 }
 
-// parseTreatmentRecordContent parses the content fields shared between the update
-// and complete endpoints. It returns field-level errors as a slice of names.
+// parseTreatmentRecordContent parses the content fields shared between the update,
+// complete, and draft endpoints. It returns field-level errors as a slice of names.
+// counselingNote must always be sent, as "" when it is empty: a page that was opened before
+// it existed does not send it, and would delete it, or complete a visit without its draft.
 func parseTreatmentRecordContent(raw map[string]json.RawMessage) (model.TreatmentRecordContent, []string) {
 	var content model.TreatmentRecordContent
 	var fields []string
@@ -108,6 +110,11 @@ func parseTreatmentRecordContent(raw map[string]json.RawMessage) (model.Treatmen
 	}
 	if content.Note, ok = parseRecordText(raw["note"]); !ok {
 		fields = append(fields, "note")
+	}
+	if raw["counselingNote"] == nil {
+		fields = append(fields, "counselingNote")
+	} else if content.CounselingNote, ok = parseRecordText(raw["counselingNote"]); !ok {
+		fields = append(fields, "counselingNote")
 	}
 	if content.Items, ok = parseRecordItems(raw["items"]); !ok {
 		fields = append(fields, "items")

@@ -23,6 +23,22 @@ export type AdminReservationItem = {
   durationMinutes: number
 }
 
+export type ReservedItem = {
+  menuId: string | null
+  name: string
+  price: number
+}
+
+export type AdminReservationDraft = {
+  staffId: string
+  staffName: string
+  totalPrice: number | null
+  content: string | null
+  note: string | null
+  counselingNote: string | null
+  items: TreatmentRecordItem[]
+}
+
 export type AdminReservation = {
   id: string
   kind: 'booking' | 'block'
@@ -46,6 +62,7 @@ export type AdminReservation = {
   createdAt: string
   customerId: string | null
   treatmentRecordId: string | null
+  draft: AdminReservationDraft | null
 }
 
 type ApiOk<T> = { ok: true; data: T }
@@ -202,6 +219,7 @@ export type TreatmentRecord = {
   totalPrice: number | null
   content: string | null
   note: string | null
+  counselingNote: string | null
   requestNote: string | null
   reservationId: string | null
   updatedAt: string
@@ -209,6 +227,9 @@ export type TreatmentRecord = {
   endTime: string | null
   reservationVersion: number | null
   items: TreatmentRecordItem[]
+  reservedItems: ReservedItem[] | null
+  isItemAdded: boolean
+  isItemChanged: boolean
 }
 
 export type AdminStaffRef = {
@@ -307,6 +328,7 @@ export type TreatmentRecordBody = {
   totalPrice: number | null
   content: string | null
   note: string | null
+  counselingNote: string
   items: TreatmentRecordItem[]
 }
 
@@ -333,6 +355,18 @@ export type CompleteReservationBody = {
   totalPrice: number | null
   content: string | null
   note: string | null
+  counselingNote: string
+  items: TreatmentRecordItem[]
+}
+
+export type SaveDraftBody = {
+  version: number
+  idempotencyKey: string
+  staffId: string
+  totalPrice: number | null
+  content: string | null
+  note: string | null
+  counselingNote: string
   items: TreatmentRecordItem[]
 }
 
@@ -345,6 +379,22 @@ export async function completeReservation(
     `/api/admin/tenants/${encodeURIComponent(slug)}/reservations/${encodeURIComponent(reservationId)}/complete`,
     {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      staysOn401: true,
+    },
+  )
+}
+
+export async function saveDraft(
+  slug: string,
+  reservationId: string,
+  body: SaveDraftBody,
+): Promise<ApiResult<{ reservation: AdminReservation }>> {
+  return apiFetch<{ reservation: AdminReservation }>(
+    `/api/admin/tenants/${encodeURIComponent(slug)}/reservations/${encodeURIComponent(reservationId)}/draft`,
+    {
+      method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       staysOn401: true,

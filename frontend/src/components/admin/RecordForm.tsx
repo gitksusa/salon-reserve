@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   type AdminMenuRef,
   type AdminReservation,
+  type AdminReservationDraft,
   type AdminStaffRef,
   type ApiResult,
   type TreatmentRecord,
@@ -46,6 +47,7 @@ type FormState = {
   totalPrice: string
   content: string
   note: string
+  counselingNote: string
   items: ItemRow[]
 }
 
@@ -63,25 +65,29 @@ const SERVER_ERRORS: FormErrors = {
   totalPrice: TOTAL_ERROR,
   content: TEXT_ERROR,
   note: TEXT_ERROR,
+  counselingNote: TEXT_ERROR,
   items: '内訳を確かめてください。',
 }
 
-function initialForm(record: TreatmentRecord): FormState {
+function initialForm(record: TreatmentRecord | AdminReservationDraft): FormState {
   return {
     staffId: record.staffId,
     totalPrice: record.totalPrice === null ? '' : String(record.totalPrice),
     content: record.content ?? '',
     note: record.note ?? '',
+    counselingNote: record.counselingNote ?? '',
     items: record.items.map((item, key) => ({ ...item, key, price: String(item.price) })),
   }
 }
 
 function initialFormFromReservation(res: AdminReservation): FormState {
+  if (res.draft) return initialForm(res.draft)
   return {
     staffId: res.staffId,
     totalPrice: String(res.totalPrice),
     content: '',
     note: '',
+    counselingNote: '',
     items: res.menus.map((m, key) => ({
       key,
       menuId: m.menuId,
@@ -101,6 +107,7 @@ function validate(form: FormState): FormErrors {
   if (normalizeNumeric(form.totalPrice) !== '' && !isTotal(form.totalPrice)) errors.totalPrice = TOTAL_ERROR
   if ([...sanitizeText(form.content)].length > 2000) errors.content = TEXT_ERROR
   if ([...sanitizeText(form.note)].length > 2000) errors.note = TEXT_ERROR
+  if ([...sanitizeText(form.counselingNote)].length > 2000) errors.counselingNote = TEXT_ERROR
   for (const item of form.items) {
     const name = sanitizeName(item.name)
     if (name === '') errors[`name-${item.key}`] = REQUIRED
@@ -117,6 +124,7 @@ export type RecordFormBody = {
   totalPrice: number | null
   content: string | null
   note: string | null
+  counselingNote: string
   items: TreatmentRecordItem[]
 }
 
@@ -127,6 +135,7 @@ function toBody(form: FormState): RecordFormBody {
     totalPrice: total === '' ? null : Number(total),
     content: sanitizeText(form.content) || null,
     note: sanitizeText(form.note) || null,
+    counselingNote: sanitizeText(form.counselingNote),
     items: form.items.map((item) => ({
       menuId: item.menuId,
       name: sanitizeName(item.name),
@@ -153,34 +162,51 @@ function recordApiErrorToMessage(status: number, isNew: boolean): string {
   }
 }
 
+type Source = { record: TreatmentRecord } | { reservation: AdminReservation }
+
 type RecordFormProps<T> = {
   // A record to edit, or the reservation whose visit is completed by saving
-  source: { record: TreatmentRecord } | { reservation: AdminReservation }
+  source: Source
   staff: AdminStaffRef[]
   menus: AdminMenuRef[]
   // The key is the same only when exactly the same content is sent again
-  save: (body: RecordFormBody, idempotencyKey: string) => Promise<ApiResult<T>>
+  save: (source: Source, body: RecordFormBody, idempotencyKey: string) => Promise<ApiResult<T>>
+  saveDraft?: (source: { reservation: AdminReservation }, body: RecordFormBody, idempotencyKey: string) => Promise<ApiResult<{ reservation: AdminReservation }>>
   // isOpen is false when the form was closed while it was being saved
   onSaved: (saved: T, isOpen: boolean) => void
+  onDraftSaved?: (reservation: AdminReservation, isOpen: boolean) => void
   onCancel: () => void
+  // When true, focus the counselingNote field on open instead of the heading
+  focusCounseling?: boolean
 }
 
 // Give it another key for another record or reservation, so that no input is carried over.
-export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: RecordFormProps<T>) {
+export function RecordForm<T>({ staff, menus, onSaved, onDraftSaved, onCancel, ...props }: RecordFormProps<T>) {
   // Kept as it was opened: saving with a newer version than the input would overwrite others
-  const [{ source, save }] = useState(props)
+  const [{ source: openedSource, save, saveDraft, focusCounseling }] = useState(props)
+  // Saving a draft gives a new version of the reservation, which the next save must send
+  const [source, setSource] = useState(openedSource)
   const isNew = 'reservation' in source
-  const current = isNew ? source.reservation : source.record
-  const [initial] = useState(() =>
+  const [initial, setInitial] = useState(() =>
     isNew ? initialFormFromReservation(source.reservation) : initialForm(source.record),
   )
-  const isEarly = isNew && Date.now() < Date.parse(`${source.reservation.date}T${source.reservation.startTime}:00+09:00`)
+  const initialStaffName = isNew
+    ? (source.reservation.draft ?? source.reservation).staffName
+    : source.record.staffName
+  // The API was of an older version, without these, when this was loaded. By now it can be the
+  // new one, which would delete what the form does not show.
+  const isIncomplete = (isNew ? source.reservation.draft : source.record.counselingNote) === undefined
+  const isEarly =
+    isNew && Date.now() < Date.parse(`${source.reservation.date}T${source.reservation.startTime}:00+09:00`)
   const [form, setForm] = useState(initial)
-  const sentRef = useRef({ content: '', key: '' })
+  const completeSentRef = useRef({ content: '', key: '' })
+  const draftSentRef = useRef({ content: '', key: '' })
   const isOpenRef = useIsOpenRef()
   const [errors, setErrors] = useState<FormErrors>({})
   const [apiError, setApiError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [draftSubmitting, setDraftSubmitting] = useState(false)
+  const [draftSaved, setDraftSaved] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [menuId, setMenuId] = useState(menus[0]?.id ?? '')
   const [focusId, setFocusId] = useState<string | null>(null)
@@ -190,6 +216,7 @@ export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: Rec
   const dialogRef = useRef<DialogHandle>(null)
 
   const id = (name: string) => `record-${name}`
+  const anySubmitting = submitting || draftSubmitting
   const dirty = JSON.stringify(form) !== JSON.stringify(initial)
   const isFull = form.items.length >= MAX_ITEMS
   const itemsTotal = form.items.reduce(
@@ -197,16 +224,20 @@ export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: Rec
     0,
   )
   const isDifferent = isTotal(form.totalPrice) && Number(normalizeNumeric(form.totalPrice)) !== itemsTotal
-  // Someone who no longer takes bookings can still be the one of an old record
-  const staffOptions = staff.some((s) => s.id === current.staffId)
+  // The list has only active staff, so the one that was chosen first may not be in it
+  const staffOptions = staff.some((s) => s.id === initial.staffId)
     ? staff
-    : [{ id: current.staffId, name: current.staffName }, ...staff]
+    : [{ id: initial.staffId, name: initialStaffName }, ...staff]
 
-  useLeaveWarning(dirty, submitting)
+  useLeaveWarning(dirty, anySubmitting)
 
   useEffect(() => {
-    headingRef.current?.focus()
-  }, [])
+    if (focusCounseling) {
+      document.getElementById('record-counselingNote')?.focus()
+    } else {
+      headingRef.current?.focus()
+    }
+  }, [focusCounseling])
 
   // These run after the fields are enabled again
   useEffect(() => {
@@ -220,10 +251,12 @@ export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: Rec
 
   function set(patch: Partial<FormState>) {
     setForm((f) => ({ ...f, ...patch }))
+    setDraftSaved(false)
   }
 
   function setItem(key: number, patch: Partial<ItemRow>) {
     setForm((f) => ({ ...f, items: f.items.map((item) => (item.key === key ? { ...item, ...patch } : item)) }))
+    setDraftSaved(false)
   }
 
   function addItem(item: Omit<ItemRow, 'key'>, moveFocus: boolean) {
@@ -250,18 +283,23 @@ export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: Rec
   }
 
   async function handleSave() {
-    if (submitting) return
+    if (anySubmitting) return
     const found = validate(form)
     setErrors(found)
     setApiError('')
+    setDraftSaved(false)
     if (Object.keys(found).length > 0) return
+    if (isIncomplete) {
+      setApiError('保存済みの内容をすべて読み取れていないため、保存できません。入力した内容を控えてから、画面を読み込み直してください。')
+      return
+    }
 
     const body = toBody(form)
     const content = JSON.stringify(body)
-    if (content !== sentRef.current.content) sentRef.current = { content, key: crypto.randomUUID() }
+    if (content !== completeSentRef.current.content) completeSentRef.current = { content, key: crypto.randomUUID() }
 
     setSubmitting(true)
-    const result = await save(body, sentRef.current.key)
+    const result = await save(source, body, completeSentRef.current.key)
     setSubmitting(false)
     if (result.ok) {
       onSaved(result.data, isOpenRef.current)
@@ -273,19 +311,54 @@ export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: Rec
     }
   }
 
+  async function handleDraft() {
+    if (anySubmitting || !saveDraft || !isNew) return
+    const found = validate(form)
+    setErrors(found)
+    setApiError('')
+    setDraftSaved(false)
+    if (Object.keys(found).length > 0) return
+    if (isIncomplete) {
+      setApiError('保存済みの内容をすべて読み取れていないため、保存できません。入力した内容を控えてから、画面を読み込み直してください。')
+      return
+    }
+
+    const body = toBody(form)
+    const content = JSON.stringify(body)
+    if (content !== draftSentRef.current.content) draftSentRef.current = { content, key: crypto.randomUUID() }
+
+    setDraftSubmitting(true)
+    const result = await saveDraft(source, body, draftSentRef.current.key)
+    setDraftSubmitting(false)
+
+    if (result.ok) {
+      const { reservation } = result.data
+      setSource({ reservation })
+      setInitial(form)
+      setDraftSaved(true)
+      setFocusId(id('draft'))
+      onDraftSaved?.(reservation, isOpenRef.current)
+    } else if (result.status === 400 && result.fields.some((f) => SERVER_ERRORS[f])) {
+      setErrors(Object.fromEntries(result.fields.map((f) => [f, SERVER_ERRORS[f]])))
+    } else {
+      setApiError(recordApiErrorToMessage(result.status, isNew))
+      setFocusId(id('draft'))
+    }
+  }
+
   // What every field has in common
   function field(name: string, hasHint = false) {
     const describedBy = [hasHint && `${id(name)}-hint`, errors[name] && `${id(name)}-error`].filter(Boolean).join(' ')
     return {
       id: id(name),
-      disabled: submitting,
+      disabled: anySubmitting,
       'aria-invalid': !!errors[name],
       'aria-describedby': describedBy || undefined,
     }
   }
 
   return (
-    <div ref={boxRef} className="border border-gray-200 rounded-xl px-4 py-4 bg-white space-y-4">
+    <div ref={boxRef} className="@container border border-gray-200 rounded-xl px-4 py-4 bg-white space-y-4">
       <h4 ref={headingRef} tabIndex={-1} className="font-medium text-gray-800 text-sm">
         {jaDate(isNew ? source.reservation.date : source.record.visitedOn)}
       </h4>
@@ -351,7 +424,7 @@ export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: Rec
                 id={id(`remove-${item.key}`)}
                 type="button"
                 onClick={() => removeItem(i)}
-                disabled={submitting}
+                disabled={anySubmitting}
                 aria-label={`内訳${i + 1}を外す`}
                 className="min-h-[44px] shrink-0 text-sm text-red-600 hover:text-red-800 underline px-2"
               >
@@ -373,7 +446,7 @@ export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: Rec
                   id={id('menu')}
                   value={menuId}
                   onChange={(e) => setMenuId(e.target.value)}
-                  disabled={submitting || isFull}
+                  disabled={anySubmitting || isFull}
                   className={`${inputStyle} min-h-[44px] min-w-0 flex-1`}
                 >
                   {menus.map((m) => (
@@ -382,7 +455,7 @@ export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: Rec
                     </option>
                   ))}
                 </select>
-                <SecondaryButton type="button" onClick={addMenu} disabled={submitting || isFull} className="shrink-0">
+                <SecondaryButton type="button" onClick={addMenu} disabled={anySubmitting || isFull} className="shrink-0">
                   追加
                 </SecondaryButton>
               </div>
@@ -392,7 +465,7 @@ export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: Rec
             id={id('add')}
             type="button"
             onClick={() => addItem({ menuId: null, name: '', price: '', durationMinutes: null }, true)}
-            disabled={submitting || isFull}
+            disabled={anySubmitting || isFull}
           >
             その他を追加
           </SecondaryButton>
@@ -418,7 +491,7 @@ export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: Rec
         <button
           type="button"
           onClick={() => set({ totalPrice: String(itemsTotal) })}
-          disabled={submitting}
+          disabled={anySubmitting}
           className="min-h-[44px] text-sm text-blue-600 hover:text-blue-800 underline"
         >
           合計を{formatPrice(itemsTotal)}にする
@@ -439,23 +512,50 @@ export function RecordForm<T>({ staff, menus, onSaved, onCancel, ...props }: Rec
         />
       </Field>
 
-      <Field id={id('note')} label="メモ" error={errors.note}>
-        <textarea
-          {...field('note')}
-          value={form.note}
-          onChange={(e) => set({ note: e.target.value })}
-          rows={3}
-          className={`${inputStyle} resize-y`}
-        />
-      </Field>
+      <div className="@sm:flex @sm:gap-3">
+        <div className="@sm:flex-1">
+          <Field id={id('note')} label="メモ" error={errors.note}>
+            <textarea
+              {...field('note')}
+              value={form.note}
+              onChange={(e) => set({ note: e.target.value })}
+              rows={2}
+              className={`${inputStyle} resize-y @sm:min-h-[5.5rem]`}
+            />
+          </Field>
+        </div>
+        <div className="mt-4 @sm:mt-0 @sm:flex-1">
+          <Field id={id('counselingNote')} label="問診（今回わかったこと）" error={errors.counselingNote}>
+            <textarea
+              {...field('counselingNote')}
+              value={form.counselingNote}
+              onChange={(e) => set({ counselingNote: e.target.value })}
+              rows={2}
+              className={`${inputStyle} resize-y @sm:min-h-[5.5rem]`}
+            />
+          </Field>
+        </div>
+      </div>
 
       <ApiErrorMessage message={apiError} />
 
-      <div className="flex gap-3 justify-end">
-        <SecondaryButton type="button" onClick={() => (dirty ? setConfirming(true) : onCancel())} disabled={submitting}>
+      {/* Always present, so that screen readers notice the new text */}
+      {isNew && (
+        <p role="status" className="min-h-5 text-sm text-green-700">
+          {draftSaved && '一時保存しました。続きは後で書けます。'}
+        </p>
+      )}
+
+      <div className="flex flex-wrap gap-3 justify-end">
+        <SecondaryButton type="button" onClick={() => (dirty ? setConfirming(true) : onCancel())} disabled={anySubmitting}>
           やめる
         </SecondaryButton>
-        <PrimaryButton id={id('save')} type="button" onClick={handleSave} disabled={submitting}>
+        {isNew && saveDraft && (
+          <SecondaryButton id={id('draft')} type="button" onClick={handleDraft} disabled={anySubmitting}>
+            {draftSubmitting ? '保存しています…' : '一時保存'}
+          </SecondaryButton>
+        )}
+        <PrimaryButton id={id('save')} type="button" onClick={handleSave} disabled={anySubmitting}>
           {submitting ? '保存しています…' : isNew ? '保存して来店完了にする' : '保存する'}
         </PrimaryButton>
       </div>

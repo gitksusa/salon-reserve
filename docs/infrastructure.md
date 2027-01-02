@@ -94,6 +94,10 @@ gcloud run services update-traffic salon-api --region=asia-northeast1 --to-lates
 
 画面を戻すときは`salon-api`を`salon-web`に替える。この操作でDBは戻らない。
 
+施術記録の一時保存と毎回の問診がない版へ戻している間は、施術記録の保存、来店完了、来店完了の取り消しをしない。前の版は、これらを消さず、画面にも出さないため、後で古い一時保存が現れることがある。APIか画面を切り替えた後は、開いたままの管理画面をすべて読み込み直す。
+
+DBのマイグレーションを`down`で戻すことはしない。足した列や表に保存した内容が消えるため。
+
 ## 7. DBの変更
 
 - `backend/db/migrations/`に置く。APIの起動時には適用しない。
