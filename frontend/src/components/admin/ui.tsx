@@ -90,6 +90,10 @@ export function Field({ id, label, required = false, error, hint, children }: Fi
 export const LOGIN_EXPIRED =
   'ログインの期限が切れたため、保存できませんでした。入力した内容は残っています。別のタブでログインし直してから、この画面でもう一度保存してください。'
 
+// The same for loading again beside a form
+export const LOGIN_EXPIRED_ON_REFRESH =
+  'ログインの期限が切れたため、最新の情報にできませんでした。入力した内容は残っています。'
+
 type ApiErrorMessageProps = {
   message: string
 }
@@ -99,7 +103,7 @@ export function ApiErrorMessage({ message }: ApiErrorMessageProps) {
   return (
     <div role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded px-3 py-2">
       <p>{message}</p>
-      {message === LOGIN_EXPIRED && (
+      {(message === LOGIN_EXPIRED || message === LOGIN_EXPIRED_ON_REFRESH) && (
         <a href="/login" target="_blank" className="min-h-[44px] inline-flex items-center underline">
           別のタブでログインする
         </a>

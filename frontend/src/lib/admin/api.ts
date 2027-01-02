@@ -39,6 +39,11 @@ export type AdminReservationDraft = {
   items: TreatmentRecordItem[]
 }
 
+export type CounselingNoteEntry = {
+  note: string
+  visitedOn: string | null
+}
+
 export type AdminReservation = {
   id: string
   kind: 'booking' | 'block'
@@ -63,6 +68,9 @@ export type AdminReservation = {
   customerId: string | null
   treatmentRecordId: string | null
   draft: AdminReservationDraft | null
+  counselingNotes: CounselingNoteEntry[]
+  customerNote: string | null
+  lastVisitedOn: string | null
 }
 
 type ApiOk<T> = { ok: true; data: T }
@@ -151,11 +159,30 @@ export async function updateMenu(
 }
 
 export type AdminReservationList = {
+  now: string
   today: string
   from?: string // only for the list by date
   reservations: AdminReservation[]
 }
 
+export type AdminScheduleStaff = {
+  id: string
+  name: string
+}
+
+export type AdminSchedule = {
+  now: string
+  today: string
+  from: string
+  days: number
+  openTime: string
+  closeTime: string
+  closedWeekdays: number[]
+  staff: AdminScheduleStaff[]
+  reservations: AdminReservation[]
+}
+
+// The next three do not go to the login page on 401: a form can be open beside the list.
 // from: the first of the 7 days, or null for today
 export async function listReservationsByDate(
   slug: string,
@@ -165,7 +192,7 @@ export async function listReservationsByDate(
   const query = from === null ? '' : `?from=${encodeURIComponent(from)}`
   return apiFetch<AdminReservationList>(
     `/api/admin/tenants/${encodeURIComponent(slug)}/reservations${query}`,
-    { signal },
+    { signal, staysOn401: true },
   )
 }
 
@@ -175,7 +202,24 @@ export async function listRecentReservations(
 ): Promise<ApiResult<AdminReservationList>> {
   return apiFetch<AdminReservationList>(
     `/api/admin/tenants/${encodeURIComponent(slug)}/reservations/recent`,
-    { signal },
+    { signal, staysOn401: true },
+  )
+}
+
+// from and days as they are in the URL. The API refuses wrong ones.
+export async function getSchedule(
+  slug: string,
+  from: string | null,
+  days: string | null,
+  signal: AbortSignal,
+): Promise<ApiResult<AdminSchedule>> {
+  const params = new URLSearchParams()
+  if (from !== null) params.set('from', from)
+  if (days !== null) params.set('days', days)
+  const query = params.toString()
+  return apiFetch<AdminSchedule>(
+    `/api/admin/tenants/${encodeURIComponent(slug)}/reservations/schedule${query ? `?${query}` : ''}`,
+    { signal, staysOn401: true },
   )
 }
 

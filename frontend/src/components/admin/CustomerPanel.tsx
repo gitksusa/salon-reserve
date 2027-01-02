@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import Link from 'next/link'
 import {
   completeReservation,
@@ -17,6 +17,7 @@ import { formatCounselingDate, formatJaDate, formatJaYearDate, weekdayFromDate }
 import { formatDuration, formatPrice } from '@/lib/salon/format'
 import { CloseLink, LIST, PANEL, SecondaryButton, Skeleton } from '@/components/admin/ui'
 import { CustomerForm } from '@/components/admin/CustomerForm'
+import { Mark, type MarkChar } from '@/components/admin/ReservationMarks'
 import { RecordForm } from '@/components/admin/RecordForm'
 import { useIsOpenRef } from '@/components/admin/useIsOpenRef'
 
@@ -136,6 +137,9 @@ function RecordCard({ record, isSaved, editDisabled, onEdit }: RecordCardProps) 
 // ---------- customer panel ----------
 
 const COMPLETED = '来店完了にしました。'
+const ALONE = 'lg:border-l-0! lg:pl-1!'
+const FORM_ALONE = 'lg:max-xl:border-l-0! lg:max-xl:pl-1!' // from xl the customer is on its left
+const LAYOUT = 'min-w-0 flex-1 xl:flex xl:gap-6 xl:items-start'
 
 type CustomerPanelProps = {
   slug: string
@@ -155,7 +159,16 @@ type CustomerPanelProps = {
   onDraftSaved?: (reservation: AdminReservation, isOpen: boolean) => void
   onCustomerSaved?: (customer: CustomerInfo, isOpen: boolean) => void
   onRecordSaved?: (record: TreatmentRecord, isOpen: boolean) => void
+  // 'record' also while a visit is being completed
+  onEditingChange?: (editing: Editing) => void
+  isAlone?: boolean // nothing is on the left of it, so there is no line there
+  // Shown below the name
+  reservation?: (isLoading: boolean, editing: Editing) => ReactNode
+  // Gets the records that can be seen here
+  recordsRef?: RefObject<TreatmentRecord[] | null>
 }
+
+export type Editing = 'customer' | 'record' | null
 
 // Give it another key to start again with nothing left of the last customer.
 export function CustomerPanel({
@@ -173,6 +186,10 @@ export function CustomerPanel({
   onDraftSaved,
   onCustomerSaved,
   onRecordSaved,
+  onEditingChange,
+  isAlone = false,
+  reservation,
+  recordsRef,
 }: CustomerPanelProps) {
   const [detail, setDetail] = useState<CustomerDetail | null>(null)
   const [errorStatus, setErrorStatus] = useState<number | null>(null)
@@ -225,6 +242,25 @@ export function CustomerPanel({
     if (action?.getClientRects().length) action.focus()
     else nameRef.current?.focus()
   }, [completingId])
+
+  const editing: Editing = completing ? 'record' : editingId === 'customer' ? 'customer' : editingId ? 'record' : null
+  const onEditingChangeRef = useRef(onEditingChange)
+  useEffect(() => {
+    onEditingChangeRef.current = onEditingChange
+  })
+  useEffect(() => {
+    onEditingChangeRef.current?.(editing)
+    return () => onEditingChangeRef.current?.(null)
+  }, [editing])
+
+  const loadedRecords = detail?.records ?? null
+  useEffect(() => {
+    if (!recordsRef) return
+    recordsRef.current = loadedRecords
+    return () => {
+      recordsRef.current = null
+    }
+  }, [recordsRef, loadedRecords])
 
   // The rows change their height when the form takes a part of the width.
   useEffect(() => {
@@ -281,11 +317,24 @@ export function CustomerPanel({
       </div>
     )
   }
+  // It is at the same place while the rest is loading, so that its buttons keep the focus
+  const reservationBox = reservation && <div key="reservation">{reservation(!detail, editing)}</div>
+
   if (!detail) {
     return (
-      <div data-keep className={`min-w-0 flex-1 ${PANEL}`}>
-        {backLink}
-        <PanelSkeleton closeHref={closeHref} />
+      <div data-keep className={LAYOUT}>
+        <div key="customer" className={`min-w-0 space-y-6 break-words xl:flex-1 ${PANEL} ${isAlone ? ALONE : ''}`}>
+          <div>
+            {backLink}
+            <div role="status" className="flex min-h-7 items-center justify-between gap-2">
+              <span className="sr-only">読み込み中...</span>
+              <Skeleton className="h-7 w-48" />
+              <CloseLink href={closeHref} />
+            </div>
+          </div>
+          {reservationBox}
+          <PanelSkeleton />
+        </div>
       </div>
     )
   }
@@ -302,7 +351,7 @@ export function CustomerPanel({
   const hasDatedCounseling = recordCounselingNotes.length > 0
 
   return (
-    <div data-keep className="min-w-0 flex-1 xl:flex xl:gap-6 xl:items-start">
+    <div data-keep className={LAYOUT}>
       {/* Always present and visible, so that screen readers notice the new text */}
       <div role="status" className="sr-only">
         {customerSaved && '基本情報を保存しました。'}
@@ -312,7 +361,8 @@ export function CustomerPanel({
 
       {/* Below xl the form of a record is shown instead of the customer */}
       <div
-        className={`min-w-0 space-y-6 break-words xl:flex-1 ${PANEL} ${editingRecord || completing ? 'max-xl:hidden' : ''}`}
+        key="customer"
+        className={`min-w-0 space-y-6 break-words xl:flex-1 ${PANEL} ${isAlone ? ALONE : ''} ${editingRecord || completing ? 'max-xl:hidden' : ''}`}
       >
         <div>
           {backLink}
@@ -341,6 +391,8 @@ export function CustomerPanel({
             ))}
           </p>
         )}
+
+        {reservationBox}
 
         <section>
           {editingId === 'customer' ? (
@@ -381,7 +433,7 @@ export function CustomerPanel({
                 <Info label="お名前（漢字）">{customer.name}</Info>
                 <Info label="電話番号">{customer.phone}</Info>
                 <Info label="メールアドレス">{customer.email}</Info>
-                <Info label="問診">
+                <Info label="問診" mark="問">
                   {(customer.counselingNote || hasDatedCounseling) ? (
                     <div className="space-y-1">
                       {customer.counselingNote && (
@@ -412,7 +464,7 @@ export function CustomerPanel({
                     </div>
                   ) : null}
                 </Info>
-                <Info label="メモ">{customer.note}</Info>
+                <Info label="メモ" mark="メ">{customer.note}</Info>
               </dl>
             </div>
           )}
@@ -491,7 +543,7 @@ export function CustomerPanel({
       </div>
 
       {editingRecord && (
-        <div className={`min-w-0 xl:flex-1 ${PANEL}`}>
+        <div className={`min-w-0 xl:flex-1 ${PANEL} ${isAlone ? FORM_ALONE : ''}`}>
           <p className="mb-3 break-words text-xl font-semibold text-gray-800 xl:hidden">{customer.nameKana} 様</p>
           <RecordForm
             key={editingRecord.id}
@@ -509,7 +561,7 @@ export function CustomerPanel({
       )}
 
       {completing && (
-        <div className={`min-w-0 xl:flex-1 ${PANEL}`}>
+        <div className={`min-w-0 xl:flex-1 ${PANEL} ${isAlone ? FORM_ALONE : ''}`}>
           <p className="mb-3 break-words text-xl font-semibold text-gray-800 xl:hidden">{customer.nameKana} 様</p>
           <RecordForm
             key={completing.id}
@@ -538,14 +590,9 @@ export function CustomerPanel({
 }
 
 // The same shape as a customer without reservations and records
-function PanelSkeleton({ closeHref }: { closeHref: string }) {
+function PanelSkeleton() {
   return (
-    <div role="status" className="space-y-6">
-      <span className="sr-only">読み込み中...</span>
-      <div className="flex min-h-7 items-center justify-between gap-2">
-        <Skeleton className="h-7 w-48" />
-        <CloseLink href={closeHref} />
-      </div>
+    <div className="space-y-6">
       <div className="bg-gray-50 rounded-xl px-4 py-4">
         <div className="mb-2 flex h-11 items-center">
           <Skeleton className="h-5 w-16" />
@@ -566,11 +613,21 @@ function PanelSkeleton({ closeHref }: { closeHref: string }) {
   )
 }
 
-function Info({ label, children }: { label: string; children: ReactNode }) {
+type InfoProps = {
+  label: string
+  mark?: MarkChar // what should be read before the visit
+  children: ReactNode
+}
+
+function Info({ label, mark, children }: InfoProps) {
+  const isMarked = mark && children
   return (
-    <>
-      <dt className="text-gray-500">{label}</dt>
+    <div className={`col-span-2 grid grid-cols-subgrid ${isMarked ? '-mx-2 rounded-lg bg-[#f8eef8] px-2 py-1' : ''}`}>
+      <dt className={isMarked ? 'flex items-start gap-1 font-semibold text-[#8a2a86]' : 'text-gray-500'}>
+        {isMarked && <Mark char={mark} isDecorative />}
+        {label}
+      </dt>
       <dd className="min-w-0 whitespace-pre-wrap">{children || '未入力'}</dd>
-    </>
+    </div>
   )
 }

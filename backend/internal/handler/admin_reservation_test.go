@@ -114,6 +114,7 @@ func (e *adminResvEnv) router(now time.Time, maskContacts bool) *gin.Engine {
 		middleware.RequireTenant(repository.NewTenantRepository(e.db)))
 	admin.GET("/reservations", h.ListReservationsByDate)
 	admin.GET("/reservations/recent", h.ListRecentReservations)
+	admin.GET("/reservations/schedule", h.GetSchedule)
 	admin.PUT("/reservations/:reservationId/draft", h.SaveDraft)
 	admin.POST("/reservations/:reservationId/complete", h.CompleteReservation)
 	admin.POST("/reservations/:reservationId/reopen", h.ReopenReservation)
@@ -121,6 +122,7 @@ func (e *adminResvEnv) router(now time.Time, maskContacts bool) *gin.Engine {
 }
 
 type adminResvList struct {
+	Now          string                   `json:"now"`
 	Today        string                   `json:"today"`
 	From         string                   `json:"from"`
 	Reservations []model.AdminReservation `json:"reservations"`
@@ -328,6 +330,7 @@ func TestAdminReservations_Content(t *testing.T) {
 			{MenuID: &e.menuID, Name: "後のメニュー", Price: 2200, DurationMinutes: 30},
 		},
 		TotalPrice: 7700, CreatedAt: "2027-01-01T08:30:00+09:00", CustomerID: s(e.customerID),
+		CounselingNotes: []model.CounselingNoteEntry{},
 	}, got)
 }
 
@@ -642,6 +645,7 @@ func TestAdminReservations_Auth(t *testing.T) {
 	}{
 		{http.MethodGet, "", nil},
 		{http.MethodGet, "/recent", nil},
+		{http.MethodGet, "/schedule", nil},
 		{http.MethodPost, "/" + id + "/complete", completeBody},
 		{http.MethodPost, "/" + id + "/reopen", map[string]any{"version": 1}},
 	} {
@@ -1288,4 +1292,378 @@ func TestCounselingNote_Persistence(t *testing.T) {
 	customer := decodeCustomer(t, doGetCustomer(t, cr, "shop", e.token, e.customerID)).Customer
 	require.NotNil(t, customer.CounselingNote)
 	assert.Equal(t, "元の問診", *customer.CounselingNote)
+}
+
+// ---------- 予定表 ----------
+
+func (e *adminResvEnv) getSchedule(t *testing.T, r *gin.Engine, query string) model.AdminSchedule {
+	t.Helper()
+	w := doMenuRequest(t, r, http.MethodGet, e.basePath+"/schedule"+query, e.token, nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var s model.AdminSchedule
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &s))
+	return s
+}
+
+func schedResvIDs(s model.AdminSchedule) []string {
+	ids := make([]string, len(s.Reservations))
+	for i, r := range s.Reservations {
+		ids[i] = r.ID
+	}
+	return ids
+}
+
+func schedStaffIDs(s model.AdminSchedule) []string {
+	ids := make([]string, len(s.Staff))
+	for i, st := range s.Staff {
+		ids[i] = st.ID
+	}
+	return ids
+}
+
+func schedResvMap(s model.AdminSchedule) map[string]model.AdminReservation {
+	m := make(map[string]model.AdminReservation)
+	for _, r := range s.Reservations {
+		m[r.ID] = r
+	}
+	return m
+}
+
+func TestSchedule_Boundaries(t *testing.T) {
+	e := newAdminResvEnv(t)
+	// second staff avoids overlap between bookings that straddle the boundary
+	staff2 := insertActiveStaff(t, e.db, e.tenantID, "スタッフ2")
+	r := e.router(jan(5, 9, 0), false)
+
+	// days=3: 2027-01-05 00:00 to 2027-01-08 00:00 JST (exclusive)
+	last := e.book(t, jan(7, 23, 30))
+	outside := insertWebBooking(t, e.db, e.tenantID, staff2, e.customerID, jan(8, 0, 0), jan(8, 1, 0), "テスト タロウ", "09012345678", "taro@example.com", "boundary-out")
+
+	sched := e.getSchedule(t, r, "?from=2027-01-05&days=3")
+	assert.Contains(t, schedResvIDs(sched), last)
+	assert.NotContains(t, schedResvIDs(sched), outside)
+	assert.Equal(t, "2027-01-05", sched.From)
+	assert.Equal(t, 3, sched.Days)
+	assert.Equal(t, "10:00", sched.OpenTime)
+	assert.Equal(t, "19:00", sched.CloseTime)
+	assert.Equal(t, []int{0}, sched.ClosedWeekdays)
+	assert.Contains(t, sched.Now, "+09:00")
+}
+
+func TestSchedule_DaysParam(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(5, 9, 0), false)
+
+	for _, days := range []string{"1", "3", "7", "14", "30"} {
+		w := doMenuRequest(t, r, http.MethodGet, e.basePath+"/schedule?days="+days, e.token, nil)
+		assert.Equal(t, http.StatusOK, w.Code, "days=%s", days)
+	}
+	for _, days := range []string{"0", "2", "31", "-1", "abc", ""} {
+		w := doMenuRequest(t, r, http.MethodGet, e.basePath+"/schedule?days="+days, e.token, nil)
+		assert.Equal(t, http.StatusBadRequest, w.Code, "days=%s", days)
+		assert.JSONEq(t, `{"error":"invalid request","fields":["days"]}`, w.Body.String(), "days=%s", days)
+	}
+	for _, from := range []string{"2027-02-30", "2027-1-5", "abc", ""} {
+		w := doMenuRequest(t, r, http.MethodGet, e.basePath+"/schedule?from="+from, e.token, nil)
+		assert.Equal(t, http.StatusBadRequest, w.Code, "from=%s", from)
+		assert.JSONEq(t, `{"error":"invalid request","fields":["from"]}`, w.Body.String(), "from=%s", from)
+	}
+}
+
+func TestSchedule_Isolation(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(5, 9, 0), false)
+
+	confirmed := e.book(t, jan(5, 10, 0))
+	cancelled := e.book(t, jan(5, 11, 0))
+	e.cancel(t, cancelled)
+	block := insertBlockReservation(t, e.db, e.tenantID, e.staffID, jan(5, 12, 0), jan(5, 13, 0))
+
+	// inactive staff with no reservation in this period: not in staff list
+	inactiveID := insertInactiveStaff(t, e.db, e.tenantID, "停止中")
+	// inactive staff with a reservation: in staff list
+	inactiveWithID := insertInactiveStaff(t, e.db, e.tenantID, "停止中あり")
+	inactiveBook := insertBookingReservation(t, e.db, e.tenantID, inactiveWithID, e.customerID, jan(5, 14, 0), jan(5, 15, 0))
+
+	// a staff member who was deleted later: the reservation must not disappear
+	leftID := insertInactiveStaff(t, e.db, e.tenantID, "退職")
+	leftBook := insertBookingReservation(t, e.db, e.tenantID, leftID, e.customerID, jan(5, 16, 0), jan(5, 17, 0))
+	e.exec(t, `UPDATE staff SET deleted_at = now() WHERE id = $1`, leftID)
+
+	// deleted reservation: not included
+	deleted := e.book(t, jan(5, 15, 0))
+	e.exec(t, `UPDATE reservations SET deleted_at = now() WHERE id = $1`, deleted)
+
+	// other tenant's data must not appear
+	other := newAdminResvShop(t, e.db, "sched-iso-other")
+	otherBook := other.book(t, jan(5, 10, 0))
+	e.exec(t, `UPDATE customers SET phone_number = '08099998888', email = 'other@example.com', note = '他店のメモ', counseling_note = '他店の問診' WHERE id = $1`, other.customerID)
+	e.exec(t, `INSERT INTO treatment_records (tenant_id, customer_id, staff_id, visited_on, counseling_note) VALUES ($1,$2,$3,'2026-12-10','他店の記録の問診')`, other.tenantID, other.customerID, other.staffID)
+	for _, path := range []string{"", "/recent", "/schedule?from=2027-01-05"} {
+		w := doMenuRequest(t, r, http.MethodGet, e.basePath+path, e.token, nil)
+		require.Equal(t, http.StatusOK, w.Code, path)
+		for _, secret := range []string{otherBook, other.customerID, other.staffID, "他店の", "08099998888", "other@example.com"} {
+			assert.NotContains(t, w.Body.String(), secret, path)
+		}
+	}
+
+	sched := e.getSchedule(t, r, "?from=2027-01-05&days=1")
+	ids := schedResvIDs(sched)
+	sids := schedStaffIDs(sched)
+
+	assert.Contains(t, ids, confirmed)
+	assert.NotContains(t, ids, cancelled, "cancelled must be excluded")
+	assert.Contains(t, ids, block)
+	assert.Contains(t, ids, inactiveBook)
+	assert.Contains(t, ids, leftBook)
+	assert.Contains(t, sids, leftID)
+	assert.NotContains(t, ids, deleted)
+
+	assert.Contains(t, sids, e.staffID)
+	assert.NotContains(t, sids, inactiveID, "inactive without reservation must be excluded")
+	assert.Contains(t, sids, inactiveWithID, "inactive with reservation must be included")
+	assert.NotContains(t, sids, other.staffID)
+}
+
+func TestSchedule_CustomerFields(t *testing.T) {
+	e := newAdminResvEnv(t)
+	e.exec(t, `UPDATE customers SET note = 'テストメモ' WHERE id = $1`, e.customerID)
+
+	// am (10:00) and pm (14:00) same day; block has no customer
+	am := e.book(t, jan(5, 10, 0))
+	pm := e.book(t, jan(5, 14, 0))
+	nextDay := e.book(t, jan(6, 10, 0))
+	block := insertBlockReservation(t, e.db, e.tenantID, e.staffID, jan(5, 15, 0), jan(5, 16, 0))
+
+	// linked record for am: excluded for am (same start_at), counts for pm and nextDay
+	insertTreatmentRecord(t, e.db, e.tenantID, e.customerID, e.staffID, &am, "2027-01-05", nil)
+	// linked record for an evening visit: later than am and pm, so it is not their last visit
+	evening := e.book(t, jan(5, 18, 0))
+	insertTreatmentRecord(t, e.db, e.tenantID, e.customerID, e.staffID, &evening, "2027-01-05", nil)
+	// unlinked record Jan 4: counts for all three (visited_on < reservation date)
+	insertTreatmentRecord(t, e.db, e.tenantID, e.customerID, e.staffID, nil, "2027-01-04", nil)
+	// unlinked Jan 5: visited_on not strictly before Jan 5, doesn't count for am or pm
+	insertTreatmentRecord(t, e.db, e.tenantID, e.customerID, e.staffID, nil, "2027-01-05", nil)
+	// deleted record Jan 3: not counted
+	e.exec(t, `INSERT INTO treatment_records (tenant_id, customer_id, staff_id, visited_on, deleted_at) VALUES ($1,$2,$3,'2027-01-03',now())`, e.tenantID, e.customerID, e.staffID)
+	// other customer's record: not counted
+	otherCust := insertFullCustomer(t, e.db, e.tenantID, "べつ の ひと", nil, nil, nil)
+	otherBook := e.book(t, jan(5, 9, 0))
+	e.exec(t, `UPDATE reservations SET customer_id = $1 WHERE id = $2`, otherCust, otherBook)
+	insertTreatmentRecord(t, e.db, e.tenantID, otherCust, e.staffID, &otherBook, "2027-01-05", nil)
+
+	r := e.router(jan(5, 9, 0), false)
+	sched := e.getSchedule(t, r, "?from=2027-01-05&days=3")
+	m := schedResvMap(sched)
+
+	// am: own linked record excluded; unlinked Jan 4 is latest before Jan 5
+	require.NotNil(t, m[am].LastVisitedOn)
+	assert.Equal(t, "2027-01-04", *m[am].LastVisitedOn)
+	require.NotNil(t, m[am].CustomerNote)
+	assert.Equal(t, "テストメモ", *m[am].CustomerNote)
+
+	// pm: linked am record (start Jan5 10:00 < Jan5 14:00) with visited_on Jan 5; latest = Jan 5
+	require.NotNil(t, m[pm].LastVisitedOn)
+	assert.Equal(t, "2027-01-05", *m[pm].LastVisitedOn)
+
+	// nextDay: linked am record counts (start Jan5 10:00 < Jan6 10:00); latest = Jan 5
+	require.NotNil(t, m[nextDay].LastVisitedOn)
+	assert.Equal(t, "2027-01-05", *m[nextDay].LastVisitedOn)
+
+	// block: no customer
+	assert.Nil(t, m[block].CustomerNote)
+	assert.Nil(t, m[block].LastVisitedOn)
+	assert.Equal(t, []model.CounselingNoteEntry{}, m[block].CounselingNotes)
+}
+
+func TestSchedule_CounselingNotes(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(5, 9, 0), false)
+	id := e.book(t, jan(5, 10, 0))
+
+	vs := func(s string) *string { return &s }
+	get := func() []model.CounselingNoteEntry {
+		return schedResvMap(e.getSchedule(t, r, "?from=2027-01-05"))[id].CounselingNotes
+	}
+
+	// no records → []
+	assert.Equal(t, []model.CounselingNoteEntry{}, get())
+
+	// record without counseling_note → not included
+	insertTreatmentRecord(t, e.db, e.tenantID, e.customerID, e.staffID, nil, "2026-12-01", nil)
+	assert.Equal(t, []model.CounselingNoteEntry{}, get())
+
+	// deleted record with note → not included
+	e.exec(t, `INSERT INTO treatment_records (tenant_id, customer_id, staff_id, visited_on, counseling_note, deleted_at) VALUES ($1,$2,$3,'2026-12-10','削除問診',now())`, e.tenantID, e.customerID, e.staffID)
+	assert.Equal(t, []model.CounselingNoteEntry{}, get())
+
+	// other customer's note → not included
+	otherCust := insertFullCustomer(t, e.db, e.tenantID, "べつ の ひと", nil, nil, nil)
+	e.exec(t, `INSERT INTO treatment_records (tenant_id, customer_id, staff_id, visited_on, counseling_note) VALUES ($1,$2,$3,'2026-12-10','他人の問診')`, e.tenantID, otherCust, e.staffID)
+	assert.Equal(t, []model.CounselingNoteEntry{}, get())
+
+	// draft counseling_note → not included
+	e.saveDraft(t, r, id, 1, e.nextKey(), map[string]any{"counselingNote": "下書き問診"})
+	assert.Equal(t, []model.CounselingNoteEntry{}, get())
+
+	// 1 dated record note
+	e.exec(t, `INSERT INTO treatment_records (tenant_id, customer_id, staff_id, visited_on, counseling_note) VALUES ($1,$2,$3,'2026-12-15','問診A')`, e.tenantID, e.customerID, e.staffID)
+	assert.Equal(t, []model.CounselingNoteEntry{{Note: "問診A", VisitedOn: vs("2026-12-15")}}, get())
+
+	// customer-level counseling_note + 1 dated record → dateless first, then dated
+	e.exec(t, `UPDATE customers SET counseling_note = '日付なし問診' WHERE id = $1`, e.customerID)
+	assert.Equal(t, []model.CounselingNoteEntry{
+		{Note: "日付なし問診", VisitedOn: nil},
+		{Note: "問診A", VisitedOn: vs("2026-12-15")},
+	}, get())
+
+	// 3 dated records: only newest 2, oldest first; customer-level not included
+	e.exec(t, `INSERT INTO treatment_records (tenant_id, customer_id, staff_id, visited_on, counseling_note) VALUES ($1,$2,$3,'2026-12-20','問診B'),($1,$2,$3,'2026-12-25','問診C')`, e.tenantID, e.customerID, e.staffID)
+	assert.Equal(t, []model.CounselingNoteEntry{
+		{Note: "問診B", VisitedOn: vs("2026-12-20")},
+		{Note: "問診C", VisitedOn: vs("2026-12-25")},
+	}, get())
+
+	// same-day ordering: newer created_at wins for "newest" selection, oldest first in return
+	// With D inserted later than C (both Dec 25): newest 2 = D, C → return C then D
+	e.exec(t, `INSERT INTO treatment_records (tenant_id, customer_id, staff_id, visited_on, counseling_note) VALUES ($1,$2,$3,'2026-12-25','問診D')`, e.tenantID, e.customerID, e.staffID)
+	got := get()
+	require.Len(t, got, 2)
+	assert.Equal(t, "2026-12-25", *got[0].VisitedOn)
+	assert.Equal(t, "2026-12-25", *got[1].VisitedOn)
+	assert.Equal(t, "問診C", got[0].Note)
+	assert.Equal(t, "問診D", got[1].Note)
+}
+
+func TestSchedule_Draft(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(5, 9, 0), false)
+	id := e.book(t, jan(5, 10, 0))
+
+	// no draft before saving
+	assert.Nil(t, schedResvMap(e.getSchedule(t, r, "?from=2027-01-05"))[id].Draft)
+
+	// save draft: response also carries the 3 new fields
+	draftRes := decodeAdminResv(t, e.saveDraft(t, r, id, 1, e.nextKey(), map[string]any{"note": "メモ"}))
+	assert.Equal(t, []model.CounselingNoteEntry{}, draftRes.CounselingNotes)
+
+	// schedule shows the draft
+	m := schedResvMap(e.getSchedule(t, r, "?from=2027-01-05"))
+	require.NotNil(t, m[id].Draft)
+	require.NotNil(t, m[id].Draft.Note)
+	assert.Equal(t, "メモ", *m[id].Draft.Note)
+}
+
+// The answers of the saves have the same three fields, with their values.
+func TestSchedule_FieldsInSaves(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(5, 12, 0), false)
+	id := e.book(t, jan(5, 10, 0))
+	e.exec(t, `UPDATE customers SET note = 'お客様のメモ', counseling_note = '日付なしの問診' WHERE id = $1`, e.customerID)
+	e.exec(t, `INSERT INTO treatment_records (tenant_id, customer_id, staff_id, visited_on, counseling_note) VALUES ($1,$2,$3,'2026-12-09','前の問診')`, e.tenantID, e.customerID, e.staffID)
+
+	check := func(name string, w *httptest.ResponseRecorder, notes ...string) {
+		t.Helper()
+		res := decodeAdminResv(t, w)
+		got := []string{}
+		for _, entry := range res.CounselingNotes {
+			got = append(got, entry.Note)
+		}
+		assert.Equal(t, notes, got, name)
+		require.NotNil(t, res.CustomerNote, name)
+		assert.Equal(t, "お客様のメモ", *res.CustomerNote, name)
+		require.NotNil(t, res.LastVisitedOn, name)
+		assert.Equal(t, "2026-12-09", *res.LastVisitedOn, name)
+	}
+	check("draft", e.saveDraft(t, r, id, 1, e.nextKey(), map[string]any{"counselingNote": "途中の問診"}), "日付なしの問診", "前の問診")
+	check("complete", e.completeWithKey(t, r, id, 2, e.nextKey(), map[string]any{"counselingNote": "今回の問診"}), "前の問診", "今回の問診")
+	check("reopen", e.post(t, r, id, "reopen", 3), "日付なしの問診", "前の問診")
+}
+
+func TestSchedule_ChangesReflect(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(5, 9, 0), false)
+	r12 := e.router(jan(5, 12, 0), false)
+
+	am := e.book(t, jan(5, 10, 0))
+	pm := e.book(t, jan(5, 14, 0))
+
+	// before completion: pm has no lastVisitedOn
+	assert.Nil(t, schedResvMap(e.getSchedule(t, r, "?from=2027-01-05"))[pm].LastVisitedOn)
+
+	// complete am: response carries the 3 new fields
+	completeRes := decodeAdminResv(t, e.complete(t, r12, am, 1))
+	assert.Equal(t, []model.CounselingNoteEntry{}, completeRes.CounselingNotes)
+	assert.Nil(t, completeRes.LastVisitedOn)
+
+	// pm now sees am's visit
+	require.NotNil(t, schedResvMap(e.getSchedule(t, r, "?from=2027-01-05"))[pm].LastVisitedOn)
+	assert.Equal(t, "2027-01-05", *schedResvMap(e.getSchedule(t, r, "?from=2027-01-05"))[pm].LastVisitedOn)
+
+	// reopen am: response also carries the 3 new fields
+	reopenRes := decodeAdminResv(t, e.post(t, r12, am, "reopen", 2))
+	assert.Equal(t, []model.CounselingNoteEntry{}, reopenRes.CounselingNotes)
+
+	// pm's lastVisitedOn gone after reopen
+	assert.Nil(t, schedResvMap(e.getSchedule(t, r, "?from=2027-01-05"))[pm].LastVisitedOn)
+}
+
+func TestSchedule_JSTBoundary(t *testing.T) {
+	e := newAdminResvEnv(t)
+	e.book(t, jan(5, 0, 0)) // midnight JST Jan 5
+
+	// 2027-01-04 14:59:59 UTC = 2027-01-04 23:59:59 JST
+	beforeMidnight := time.Date(2027, 1, 4, 14, 59, 59, 0, time.UTC)
+	// 2027-01-04 15:00:00 UTC = 2027-01-05 00:00:00 JST
+	atMidnight := time.Date(2027, 1, 4, 15, 0, 0, 0, time.UTC)
+
+	sched := e.getSchedule(t, e.router(beforeMidnight, false), "")
+	assert.Equal(t, "2027-01-04", sched.Today)
+	assert.Equal(t, "2027-01-04", sched.From)
+	assert.Empty(t, sched.Reservations)
+
+	sched = e.getSchedule(t, e.router(atMidnight, false), "")
+	assert.Equal(t, "2027-01-05", sched.Today)
+	assert.Equal(t, "2027-01-05", sched.From)
+	assert.Len(t, sched.Reservations, 1)
+}
+
+func TestSchedule_Public(t *testing.T) {
+	e := newAdminResvEnv(t)
+	e.exec(t, `UPDATE customers SET note = 'ひみつメモ', counseling_note = '問診ひみつ' WHERE id = $1`, e.customerID)
+
+	pub := newResvRouterDB(t, e.db, fixedResvNow)
+	e.exec(t, `INSERT INTO treatment_records (tenant_id, customer_id, staff_id, visited_on, counseling_note) VALUES ($1,$2,$3,'2026-12-09','記録のひみつ')`, e.tenantID, e.customerID, e.staffID)
+	key := "cccccccc-cccc-cccc-cccc-cccccccccccc"
+	req := resvBody(e.menuID, "10:00", key)
+	req["phone"] = "09012345678" // the customer who has the notes
+	// the first time, and the same request again
+	for range 2 {
+		w := doPostReserve(t, pub, "shop", req)
+		require.Less(t, w.Code, 300, w.Body.String())
+		for _, secret := range []string{"counselingNotes", "customerNote", "lastVisitedOn", "ひみつ", "2026-12-09"} {
+			assert.NotContains(t, w.Body.String(), secret, "public API must not expose %s", secret)
+		}
+	}
+	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM reservations WHERE idempotency_key = $1 AND customer_id = $2`, key, e.customerID))
+}
+
+func TestSchedule_Mask(t *testing.T) {
+	e := newAdminResvEnv(t)
+	e.exec(t, `UPDATE customers SET note = '連絡先09012345678' WHERE id = $1`, e.customerID)
+	e.exec(t, `INSERT INTO treatment_records (tenant_id, customer_id, staff_id, visited_on, counseling_note) VALUES ($1,$2,$3,'2026-12-01','問診taro@example.com')`, e.tenantID, e.customerID, e.staffID)
+	e.book(t, jan(5, 10, 0))
+
+	masked := e.router(jan(5, 9, 0), true)
+	plain := e.router(jan(5, 9, 0), false)
+
+	for _, path := range []string{"", "/recent", "/schedule?from=2027-01-05"} {
+		maskedBody := doMenuRequest(t, masked, http.MethodGet, e.basePath+path, e.token, nil).Body.String()
+		assert.NotContains(t, maskedBody, "09012345678", path)
+		assert.NotContains(t, maskedBody, "taro@", path)
+
+		plainBody := doMenuRequest(t, plain, http.MethodGet, e.basePath+path, e.token, nil).Body.String()
+		assert.Contains(t, plainBody, "09012345678", path)
+		assert.Contains(t, plainBody, "taro@example.com", path)
+	}
 }

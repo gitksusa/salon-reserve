@@ -109,6 +109,12 @@
 
 次の場合は予約に印を付ける。電話番号が同じでカナが違う顧客がいるとき。「再訪」と答えたが履歴がないとき。
 
+予約の画面は「予定表」「一覧」「新着」で見る。パソコンでは予定表、スマホでは一覧を最初に開く。
+- 予定表は、担当者を縦、時刻を横に並べ、1・3・7・14・30日分を日付ごとに積む。取消は出さない。
+- ご要望に「要」、問診に「問」、お客様のメモに「メ」の印を付け、来店の前に気づけるようにする。施術記録を一時保存した予約には「途中」を付ける。
+- 予約を押すと、吹き出しに内容と、問診の新しい2件を出す。
+- 「更新」で最新の情報にする。何時の情報かを横に出す。
+
 ### 4.2 来店から施術記録まで
 1. 予約で「来店完了にする」を押す。来店の時刻より前でも押せる。
 2. 同じ画面の右側に、そのお客様の情報と、予約の内容（担当者、金額、内訳）が入った施術記録の欄を開く。来店の時刻より前なら「まだ来店の時刻になっていません。」と添える。
@@ -281,13 +287,14 @@
 | `/api/auth/me` | ログイン中ユーザー情報 | Cookie |
 | `/api/admin/tenants/{slug}` | テナントダッシュボード | Cookie + 所属確認 |
 | `/admin/{slug}` | 管理画面（`/admin/{slug}/reservations`へ移る） | Cookie + 所属確認 |
-| `/admin/{slug}/reservations` | 予約一覧・来店完了 | Cookie + 所属確認 |
+| `/admin/{slug}/reservations` | 予約の予定表・一覧・新着、来店完了 | Cookie + 所属確認 |
 | `/admin/{slug}/customers` | 顧客の一覧・検索。`?customer={customerId}`で、右側に詳細と施術記録の編集 | Cookie + 所属確認 |
 | `/admin/{slug}/customers/{customerId}` | `/admin/{slug}/customers?customer={customerId}`へ移る | Cookie + 所属確認 |
 | `/admin/{slug}/menus` | メニュー管理。`?menu={menuId}`で編集、`?menu=new`で追加 | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/menus` | メニューの一覧・追加（GET、POST）。`/{menuId}`で変更（PUT） | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/reservations` | 日付ごと予約一覧（GET、`?from=YYYY-MM-DD`） | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/reservations/recent` | 新着予約一覧（GET、WEB予約20件） | Cookie + 所属確認 |
+| `/api/admin/tenants/{slug}/reservations/schedule` | 予定表（GET、`?from=YYYY-MM-DD&days=1・3・7・14・30`） | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/reservations/{reservationId}/complete` | 施術記録を保存し、来店完了にする（POST） | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/reservations/{reservationId}/draft` | 施術記録を一時保存する（PUT） | Cookie + 所属確認 |
 | `/api/admin/tenants/{slug}/reservations/{reservationId}/reopen` | 来店完了を取り消す（POST） | Cookie + 所属確認 |
