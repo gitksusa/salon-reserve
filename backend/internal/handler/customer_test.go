@@ -856,8 +856,9 @@ func TestUpdateCustomer_OtherDataUnchanged(t *testing.T) {
 		"phone": "08011112222", "email": "new@example.com", "note": "x",
 	}))
 	mineAfter, otherAfter := read()
-	// bookings show the new name and phone number, and the email entered for them
+	// bookings show the new name and phone number, the email entered for them, and the updated customerNote
 	mineBefore.Upcoming[0].NameKana, mineBefore.Upcoming[0].Phone = sp("アタラシイ ナマエ"), sp("08011112222")
+	mineBefore.Upcoming[0].CustomerNote = sp("x")
 	assert.Equal(t, mineBefore, mineAfter)
 	assert.Equal(t, "taro@example.com", *mineAfter.Upcoming[0].Email)
 	for _, path := range []string{"", "/recent"} {

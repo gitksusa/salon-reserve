@@ -92,6 +92,7 @@ func main() {
 			adminTenant.PUT("/menus/:menuId", menuHandler.UpdateMenu)
 			adminTenant.GET("/reservations", adminResvHandler.ListReservationsByDate)
 			adminTenant.GET("/reservations/recent", adminResvHandler.ListRecentReservations)
+			adminTenant.GET("/reservations/schedule", adminResvHandler.GetSchedule)
 			adminTenant.PUT("/reservations/:reservationId/draft", adminResvHandler.SaveDraft)
 			adminTenant.POST("/reservations/:reservationId/complete", adminResvHandler.CompleteReservation)
 			adminTenant.POST("/reservations/:reservationId/reopen", adminResvHandler.ReopenReservation)

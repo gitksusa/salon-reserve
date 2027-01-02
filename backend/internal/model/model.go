@@ -188,8 +188,37 @@ type AdminReservation struct {
 	CreatedAt         string                 `json:"createdAt"`
 	CustomerID        *string                `json:"customerId"`
 	TreatmentRecordID *string                `json:"treatmentRecordId"`
+	CounselingNotes   []CounselingNoteEntry  `json:"counselingNotes"`
+	CustomerNote      *string                `json:"customerNote"`
+	LastVisitedOn     *string                `json:"lastVisitedOn"`
 	// nil when no draft, when not confirmed, or when kind is block
 	Draft *AdminReservationDraft `json:"draft"`
+}
+
+// CounselingNoteEntry is a counseling note of a customer. VisitedOn is nil for the one that
+// is not from a visit.
+type CounselingNoteEntry struct {
+	Note      string  `json:"note"`
+	VisitedOn *string `json:"visitedOn"`
+}
+
+// AdminScheduleStaff is a row of the schedule.
+type AdminScheduleStaff struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// AdminSchedule has the reservations of some days, and what is needed to draw them.
+type AdminSchedule struct {
+	Now            string               `json:"now"`
+	Today          string               `json:"today"`
+	From           string               `json:"from"`
+	Days           int                  `json:"days"`
+	OpenTime       string               `json:"openTime"`
+	CloseTime      string               `json:"closeTime"`
+	ClosedWeekdays []int                `json:"closedWeekdays"`
+	Staff          []AdminScheduleStaff `json:"staff"`
+	Reservations   []AdminReservation   `json:"reservations"`
 }
 
 // AdminReservationDraft is a saved draft of a treatment record for a confirmed booking.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -35,8 +36,17 @@ func (h *AdminReservationHandler) applyMask(r *model.AdminReservation) {
 	}
 }
 
+var validScheduleDays = map[int]bool{1: true, 3: true, 7: true, 14: true, 30: true}
+
+// nowAndToday returns the current time, and 0:00 of that day in Japan.
+func (h *AdminReservationHandler) nowAndToday() (time.Time, time.Time) {
+	now := h.now()
+	y, m, d := now.In(jst).Date()
+	return now, time.Date(y, m, d, 0, 0, 0, 0, jst)
+}
+
 func (h *AdminReservationHandler) ListReservationsByDate(c *gin.Context) {
-	today := h.today()
+	now, today := h.nowAndToday()
 	from := today
 	if s, ok := c.GetQuery("from"); ok {
 		var err error
@@ -50,20 +60,59 @@ func (h *AdminReservationHandler) ListReservationsByDate(c *gin.Context) {
 	tenant := c.MustGet(middleware.ContextKeyTenant).(*model.Tenant)
 	list, err := h.repo.ListReservationsByDate(c.Request.Context(), tenant.ID, from)
 	h.respondList(c, "ListReservationsByDate", list, err, gin.H{
-		"today": today.Format(dateLayout), "from": from.Format(dateLayout),
+		"now":   now.In(jst).Format(time.RFC3339),
+		"today": today.Format(dateLayout),
+		"from":  from.Format(dateLayout),
 	})
 }
 
 func (h *AdminReservationHandler) ListRecentReservations(c *gin.Context) {
+	now, today := h.nowAndToday()
 	tenant := c.MustGet(middleware.ContextKeyTenant).(*model.Tenant)
 	list, err := h.repo.ListRecentReservations(c.Request.Context(), tenant.ID)
-	h.respondList(c, "ListRecentReservations", list, err, gin.H{"today": h.today().Format(dateLayout)})
+	h.respondList(c, "ListRecentReservations", list, err, gin.H{
+		"now":   now.In(jst).Format(time.RFC3339),
+		"today": today.Format(dateLayout),
+	})
 }
 
-// today returns 0:00 of the current day in Japan.
-func (h *AdminReservationHandler) today() time.Time {
-	y, m, d := h.now().In(jst).Date()
-	return time.Date(y, m, d, 0, 0, 0, 0, jst)
+func (h *AdminReservationHandler) GetSchedule(c *gin.Context) {
+	now, today := h.nowAndToday()
+
+	from := today
+	if s, ok := c.GetQuery("from"); ok {
+		var err error
+		from, err = time.ParseInLocation(dateLayout, s, jst)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "fields": []string{"from"}})
+			return
+		}
+	}
+
+	days := 1
+	if s, ok := c.GetQuery("days"); ok {
+		n, err := strconv.Atoi(s)
+		if err != nil || !validScheduleDays[n] {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "fields": []string{"days"}})
+			return
+		}
+		days = n
+	}
+
+	tenant := c.MustGet(middleware.ContextKeyTenant).(*model.Tenant)
+	schedule, err := h.repo.GetSchedule(c.Request.Context(), tenant.ID, from, days)
+	if err != nil {
+		h.respondError(c, "GetSchedule", err)
+		return
+	}
+	for i := range schedule.Reservations {
+		h.applyMask(&schedule.Reservations[i])
+	}
+	schedule.Now = now.In(jst).Format(time.RFC3339)
+	schedule.Today = today.Format(dateLayout)
+	schedule.From = from.Format(dateLayout)
+	schedule.Days = days
+	c.JSON(http.StatusOK, schedule)
 }
 
 func (h *AdminReservationHandler) respondList(c *gin.Context, op string, list []model.AdminReservation, err error, body gin.H) {

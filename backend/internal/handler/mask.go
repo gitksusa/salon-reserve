@@ -51,4 +51,8 @@ func maskNote(note *string) {
 func maskReservation(r *model.AdminReservation) {
 	maskInPlace(r.Phone, r.Email)
 	maskNote(r.RequestNote)
+	for i := range r.CounselingNotes {
+		maskNote(&r.CounselingNotes[i].Note)
+	}
+	maskNote(r.CustomerNote)
 }

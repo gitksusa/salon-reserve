@@ -21,6 +21,8 @@ type AdminReservationRepository interface {
 	ListReservationsByDate(ctx context.Context, tenantID string, from time.Time) ([]model.AdminReservation, error)
 	// ListRecentReservations returns the newest web reservations.
 	ListRecentReservations(ctx context.Context, tenantID string) ([]model.AdminReservation, error)
+	// GetSchedule returns what starts in the given days, without cancelled reservations.
+	GetSchedule(ctx context.Context, tenantID string, from time.Time, days int) (model.AdminSchedule, error)
 	// CompleteReservation saves the treatment record and marks the visit as done.
 	CompleteReservation(ctx context.Context, tenantID, reservationID string, input model.VisitInput) (model.AdminReservation, error)
 	// ReopenReservation undoes CompleteReservation and deletes the treatment record.
@@ -233,7 +235,14 @@ func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest st
 			r.staff_id, s.name, r.is_nominated, COALESCE(c.name_kana, r.guest_name_kana),
 			CASE WHEN c.id IS NULL THEN r.guest_phone ELSE c.phone_number END, r.guest_email,
 			r.contact_method, r.visit_type, r.request_note, r.total_price, r.created_at,
-			r.customer_id, t.id, d.body, ds.name
+			r.customer_id, t.id, d.body, ds.name, c.note, c.counseling_note,
+			(SELECT to_char(max(p.visited_on), 'YYYY-MM-DD')
+			FROM treatment_records p
+			LEFT JOIN reservations pr ON pr.tenant_id = p.tenant_id AND pr.id = p.reservation_id
+			WHERE p.tenant_id = r.tenant_id AND p.customer_id = r.customer_id AND p.deleted_at IS NULL
+				AND CASE WHEN p.reservation_id IS NULL
+					THEN p.visited_on < (r.start_at AT TIME ZONE 'Asia/Tokyo')::date
+					ELSE pr.start_at < r.start_at END)
 		FROM reservations r
 		JOIN staff s ON s.tenant_id = r.tenant_id AND s.id = r.staff_id
 		LEFT JOIN customers c
@@ -255,15 +264,19 @@ func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest st
 	index := map[string]int{} // reservation id → position in list
 	ids := []string{}
 	for rows.Next() {
-		res := model.AdminReservation{Menus: []model.AdminReservationItem{}}
+		res := model.AdminReservation{
+			Menus:           []model.AdminReservationItem{},
+			CounselingNotes: []model.CounselingNoteEntry{},
+		}
 		var startAt, endAt, createdAt time.Time
 		var draftBody []byte
-		var draftStaffName sql.NullString
+		var draftStaffName, counselingNote sql.NullString
 		if err := rows.Scan(
 			&res.ID, &res.Kind, &res.Source, &res.Status, &res.Version, &startAt, &endAt,
 			&res.StaffID, &res.StaffName, &res.IsNominated, &res.NameKana, &res.Phone, &res.Email,
 			&res.ContactMethod, &res.VisitType, &res.RequestNote, &res.TotalPrice, &createdAt,
 			&res.CustomerID, &res.TreatmentRecordID, &draftBody, &draftStaffName,
+			&res.CustomerNote, &counselingNote, &res.LastVisitedOn,
 		); err != nil {
 			return nil, err
 		}
@@ -277,6 +290,9 @@ func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest st
 				return nil, err
 			}
 			res.Draft = &model.AdminReservationDraft{TreatmentRecordContent: content, StaffName: draftStaffName.String}
+		}
+		if counselingNote.Valid {
+			res.CounselingNotes = append(res.CounselingNotes, model.CounselingNoteEntry{Note: counselingNote.String})
 		}
 		index[res.ID] = len(list)
 		ids = append(ids, res.ID)
@@ -309,7 +325,61 @@ func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest st
 		res := &list[index[id]]
 		res.Menus = append(res.Menus, item)
 	}
-	return list, items.Err()
+	if err := items.Err(); err != nil {
+		return nil, err
+	}
+	return list, addCounselingNotes(ctx, q, tenantID, list)
+}
+
+// addCounselingNotes adds the newest 2 notes of each customer, oldest first. The note without
+// a date, which queryAdminReservations has read, counts as the oldest.
+func addCounselingNotes(ctx context.Context, q sqlQuerier, tenantID string, list []model.AdminReservation) error {
+	customerIDs := []string{}
+	for _, res := range list {
+		if res.CustomerID != nil {
+			customerIDs = append(customerIDs, *res.CustomerID)
+		}
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT customer_id, counseling_note, to_char(visited_on, 'YYYY-MM-DD')
+		FROM (
+			SELECT customer_id, counseling_note, visited_on, created_at, id,
+				row_number() OVER (PARTITION BY customer_id ORDER BY visited_on DESC, created_at DESC, id DESC) AS n
+			FROM treatment_records
+			WHERE tenant_id = $1 AND customer_id = ANY($2) AND deleted_at IS NULL AND counseling_note IS NOT NULL
+		) newest
+		WHERE n <= 2
+		ORDER BY visited_on, created_at, id
+	`, tenantID, pq.Array(customerIDs))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	notes := map[string][]model.CounselingNoteEntry{} // by customer id
+	for rows.Next() {
+		var customerID string
+		var entry model.CounselingNoteEntry
+		if err := rows.Scan(&customerID, &entry.Note, &entry.VisitedOn); err != nil {
+			return err
+		}
+		notes[customerID] = append(notes[customerID], entry)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range list {
+		res := &list[i]
+		if res.CustomerID == nil {
+			continue
+		}
+		dated := notes[*res.CustomerID]
+		if len(dated) == 2 {
+			res.CounselingNotes = nil
+		}
+		// A new slice for each reservation, because the notes are masked in place
+		res.CounselingNotes = append(res.CounselingNotes, dated...)
+	}
+	return nil
 }
 
 func (r *postgresAdminReservationRepository) SaveDraft(ctx context.Context, tenantID, reservationID string, input model.VisitInput) (model.AdminReservation, error) {
@@ -390,4 +460,59 @@ func (r *postgresAdminReservationRepository) SaveDraft(ctx context.Context, tena
 		return model.AdminReservation{}, err
 	}
 	return result, nil
+}
+
+// GetSchedule reads everything in one transaction, so that it is from the same moment.
+func (r *postgresAdminReservationRepository) GetSchedule(ctx context.Context, tenantID string, from time.Time, days int) (model.AdminSchedule, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return model.AdminSchedule{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	schedule := model.AdminSchedule{ClosedWeekdays: []int{}, Staff: []model.AdminScheduleStaff{}}
+	var closedWeekdays pq.Int64Array
+	err = tx.QueryRowContext(ctx, `
+		SELECT to_char(open_time, 'HH24:MI'), to_char(close_time, 'HH24:MI'), closed_weekdays
+		FROM tenant_booking_settings WHERE tenant_id = $1
+	`, tenantID).Scan(&schedule.OpenTime, &schedule.CloseTime, &closedWeekdays)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.AdminSchedule{}, ErrNotFound
+	}
+	if err != nil {
+		return model.AdminSchedule{}, err
+	}
+	for _, weekday := range closedWeekdays {
+		schedule.ClosedWeekdays = append(schedule.ClosedWeekdays, int(weekday))
+	}
+
+	schedule.Reservations, err = queryAdminReservations(ctx, tx, tenantID,
+		`AND r.start_at >= $2 AND r.start_at < $3 AND r.status <> 'cancelled' ORDER BY r.start_at, r.id`,
+		from, from.AddDate(0, 0, days))
+	if err != nil {
+		return model.AdminSchedule{}, err
+	}
+
+	// Someone who has left still has a row while there are reservations in it
+	staffIDs := []string{}
+	for _, res := range schedule.Reservations {
+		staffIDs = append(staffIDs, res.StaffID)
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, name FROM staff
+		WHERE tenant_id = $1 AND ((is_active AND deleted_at IS NULL) OR id = ANY($2))
+		ORDER BY created_at, id
+	`, tenantID, pq.Array(staffIDs))
+	if err != nil {
+		return model.AdminSchedule{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var member model.AdminScheduleStaff
+		if err := rows.Scan(&member.ID, &member.Name); err != nil {
+			return model.AdminSchedule{}, err
+		}
+		schedule.Staff = append(schedule.Staff, member)
+	}
+	return schedule, rows.Err()
 }
