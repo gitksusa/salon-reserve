@@ -1316,6 +1316,6 @@ func TestCustomerAuth(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, doMenuRequest(t, r, http.MethodPut, "/api/admin/tenants/shop/treatment-records/x", e.token, map[string]any{}).Code)
 
 	w := doMenuRequest(t, r, http.MethodPut, "/api/admin/tenants/shop/treatment-records/"+otherRecID, e.token,
-		map[string]any{"staffId": e.staffID, "updatedAt": "x", "items": []any{}})
+		map[string]any{"staffId": e.staffID, "updatedAt": "x", "counselingNote": "", "items": []any{}})
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }

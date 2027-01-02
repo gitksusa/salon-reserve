@@ -77,12 +77,13 @@ function apiErrorToMessage(status: number, error: string): string {
 type Props = {
   slug: string
   customer: CustomerInfo
+  hasDatedCounseling?: boolean
   // isOpen is false when the form was closed while it was being saved
   onSaved: (customer: CustomerInfo, samePhone: CustomerSamePhone[], isOpen: boolean) => void
   onCancel: () => void
 }
 
-export function CustomerForm({ slug, customer, onSaved, onCancel }: Props) {
+export function CustomerForm({ slug, customer, hasDatedCounseling = false, onSaved, onCancel }: Props) {
   const [initial] = useState(() => initialForm(customer))
   const [form, setForm] = useState(initial)
   const [errors, setErrors] = useState<FormErrors>({})
@@ -269,9 +270,14 @@ export function CustomerForm({ slug, customer, onSaved, onCancel }: Props) {
         />
       </Field>
 
-      <Field id={id('counselingNote')} label="問診" error={errors.counselingNote}>
+      <Field
+        id={id('counselingNote')}
+        label="問診"
+        error={errors.counselingNote}
+        hint={hasDatedCounseling ? '日付のある問診は、施術記録に書いたものです。基本情報の画面の、それぞれの「編集する」から直せます。' : undefined}
+      >
         <textarea
-          {...field('counselingNote')}
+          {...field('counselingNote', hasDatedCounseling)}
           value={form.counselingNote}
           onChange={(e) => set({ counselingNote: e.target.value })}
           rows={3}

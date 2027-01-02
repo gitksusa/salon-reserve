@@ -3,6 +3,8 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/lib/pq"
@@ -20,9 +22,11 @@ type AdminReservationRepository interface {
 	// ListRecentReservations returns the newest web reservations.
 	ListRecentReservations(ctx context.Context, tenantID string) ([]model.AdminReservation, error)
 	// CompleteReservation saves the treatment record and marks the visit as done.
-	CompleteReservation(ctx context.Context, tenantID, reservationID string, input model.CompleteReservationInput) (model.AdminReservation, error)
+	CompleteReservation(ctx context.Context, tenantID, reservationID string, input model.VisitInput) (model.AdminReservation, error)
 	// ReopenReservation undoes CompleteReservation and deletes the treatment record.
 	ReopenReservation(ctx context.Context, tenantID, reservationID string, version int) (model.AdminReservation, error)
+	// SaveDraft saves a treatment record draft for a confirmed reservation.
+	SaveDraft(ctx context.Context, tenantID, reservationID string, input model.VisitInput) (model.AdminReservation, error)
 }
 
 type postgresAdminReservationRepository struct {
@@ -45,7 +49,7 @@ func (r *postgresAdminReservationRepository) ListRecentReservations(ctx context.
 		recentReservationsLimit)
 }
 
-func (r *postgresAdminReservationRepository) CompleteReservation(ctx context.Context, tenantID, reservationID string, input model.CompleteReservationInput) (model.AdminReservation, error) {
+func (r *postgresAdminReservationRepository) CompleteReservation(ctx context.Context, tenantID, reservationID string, input model.VisitInput) (model.AdminReservation, error) {
 	var result model.AdminReservation
 	err := withTenantLock(ctx, r.db, tenantID, func(tx *sql.Tx) error {
 		current, err := getAdminBooking(ctx, tx, tenantID, reservationID)
@@ -95,16 +99,20 @@ func (r *postgresAdminReservationRepository) CompleteReservation(ctx context.Con
 
 		var recordID string
 		if err := tx.QueryRowContext(ctx, `
-			INSERT INTO treatment_records (tenant_id, customer_id, staff_id, reservation_id, visited_on, total_price, content, note, idempotency_key)
-			SELECT tenant_id, customer_id, $3, id, (start_at AT TIME ZONE 'Asia/Tokyo')::date, $4, $5, $6, $7
+			INSERT INTO treatment_records (tenant_id, customer_id, staff_id, reservation_id, visited_on, total_price, content, note, counseling_note, idempotency_key)
+			SELECT tenant_id, customer_id, $3, id, (start_at AT TIME ZONE 'Asia/Tokyo')::date, $4, $5, $6, $7, $8
 			FROM reservations
 			WHERE tenant_id = $1 AND id = $2
 			RETURNING id
-		`, tenantID, reservationID, input.StaffID, input.TotalPrice, input.Content, input.Note, input.IdempotencyKey).Scan(&recordID); err != nil {
+		`, tenantID, reservationID, input.StaffID, input.TotalPrice, input.Content, input.Note, input.CounselingNote, input.IdempotencyKey).Scan(&recordID); err != nil {
 			return err
 		}
 
 		if err := insertRecordItems(ctx, tx, tenantID, recordID, input.Items); err != nil {
+			return err
+		}
+
+		if err := deleteDraft(ctx, tx, tenantID, reservationID); err != nil {
 			return err
 		}
 
@@ -125,7 +133,7 @@ func (r *postgresAdminReservationRepository) CompleteReservation(ctx context.Con
 }
 
 func (r *postgresAdminReservationRepository) ReopenReservation(ctx context.Context, tenantID, reservationID string, version int) (model.AdminReservation, error) {
-	return r.changeStatus(ctx, tenantID, reservationID, version, "completed", "confirmed", deleteTreatmentRecord)
+	return r.changeStatus(ctx, tenantID, reservationID, version, "completed", "confirmed", deleteRecordAndDraft)
 }
 
 // changeStatus moves a booking from one status to another and runs apply in the
@@ -187,6 +195,22 @@ func deleteTreatmentRecord(ctx context.Context, tx *sql.Tx, tenantID, reservatio
 	return err
 }
 
+func deleteDraft(ctx context.Context, tx *sql.Tx, tenantID, reservationID string) error {
+	_, err := tx.ExecContext(ctx, `
+		DELETE FROM treatment_record_drafts WHERE tenant_id = $1 AND reservation_id = $2
+	`, tenantID, reservationID)
+	return err
+}
+
+// deleteRecordAndDraft also deletes the draft: it is still there when the visit was completed
+// by the version before drafts, and its old content must not come back.
+func deleteRecordAndDraft(ctx context.Context, tx *sql.Tx, tenantID, reservationID string) error {
+	if err := deleteTreatmentRecord(ctx, tx, tenantID, reservationID); err != nil {
+		return err
+	}
+	return deleteDraft(ctx, tx, tenantID, reservationID)
+}
+
 // getAdminBooking returns ErrNotFound for blocked times too: they are not visits.
 func getAdminBooking(ctx context.Context, tx *sql.Tx, tenantID, reservationID string) (model.AdminReservation, error) {
 	list, err := queryAdminReservations(ctx, tx, tenantID, `AND r.kind = 'booking' AND r.id = $2`, reservationID)
@@ -209,13 +233,17 @@ func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest st
 			r.staff_id, s.name, r.is_nominated, COALESCE(c.name_kana, r.guest_name_kana),
 			CASE WHEN c.id IS NULL THEN r.guest_phone ELSE c.phone_number END, r.guest_email,
 			r.contact_method, r.visit_type, r.request_note, r.total_price, r.created_at,
-			r.customer_id, t.id
+			r.customer_id, t.id, d.body, ds.name
 		FROM reservations r
 		JOIN staff s ON s.tenant_id = r.tenant_id AND s.id = r.staff_id
 		LEFT JOIN customers c
 			ON c.tenant_id = r.tenant_id AND c.id = r.customer_id AND c.deleted_at IS NULL
 		LEFT JOIN treatment_records t
 			ON t.tenant_id = r.tenant_id AND t.reservation_id = r.id AND t.deleted_at IS NULL
+		LEFT JOIN treatment_record_drafts d
+			ON d.tenant_id = r.tenant_id AND d.reservation_id = r.id
+		LEFT JOIN staff ds
+			ON ds.tenant_id = r.tenant_id AND ds.id = (d.body->>'staffId')::uuid
 		WHERE r.tenant_id = $1 AND r.deleted_at IS NULL `+rest,
 		append([]any{tenantID}, args...)...)
 	if err != nil {
@@ -229,11 +257,13 @@ func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest st
 	for rows.Next() {
 		res := model.AdminReservation{Menus: []model.AdminReservationItem{}}
 		var startAt, endAt, createdAt time.Time
+		var draftBody []byte
+		var draftStaffName sql.NullString
 		if err := rows.Scan(
 			&res.ID, &res.Kind, &res.Source, &res.Status, &res.Version, &startAt, &endAt,
 			&res.StaffID, &res.StaffName, &res.IsNominated, &res.NameKana, &res.Phone, &res.Email,
 			&res.ContactMethod, &res.VisitType, &res.RequestNote, &res.TotalPrice, &createdAt,
-			&res.CustomerID, &res.TreatmentRecordID,
+			&res.CustomerID, &res.TreatmentRecordID, &draftBody, &draftStaffName,
 		); err != nil {
 			return nil, err
 		}
@@ -241,6 +271,13 @@ func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest st
 		res.StartTime = startAt.In(jst).Format("15:04")
 		res.EndTime = endAt.In(jst).Format("15:04")
 		res.CreatedAt = createdAt.In(jst).Format(time.RFC3339)
+		if draftBody != nil && res.Status == "confirmed" && res.Kind == "booking" {
+			var content model.TreatmentRecordContent
+			if err := json.Unmarshal(draftBody, &content); err != nil {
+				return nil, err
+			}
+			res.Draft = &model.AdminReservationDraft{TreatmentRecordContent: content, StaffName: draftStaffName.String}
+		}
 		index[res.ID] = len(list)
 		ids = append(ids, res.ID)
 		list = append(list, res)
@@ -273,4 +310,84 @@ func queryAdminReservations(ctx context.Context, q sqlQuerier, tenantID, rest st
 		res.Menus = append(res.Menus, item)
 	}
 	return list, items.Err()
+}
+
+func (r *postgresAdminReservationRepository) SaveDraft(ctx context.Context, tenantID, reservationID string, input model.VisitInput) (model.AdminReservation, error) {
+	var result model.AdminReservation
+	err := withTenantLock(ctx, r.db, tenantID, func(tx *sql.Tx) error {
+		current, err := getAdminBooking(ctx, tx, tenantID, reservationID)
+		if err != nil {
+			return err
+		}
+		if current.Status != "confirmed" {
+			return ErrInvalidStatus
+		}
+
+		var hasDraft bool
+		var savedKey string
+		var savedBody []byte
+		err = tx.QueryRowContext(ctx, `
+			SELECT idempotency_key, body FROM treatment_record_drafts
+			WHERE tenant_id = $1 AND reservation_id = $2
+		`, tenantID, reservationID).Scan(&savedKey, &savedBody)
+		if err == nil {
+			hasDraft = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+
+		newBody, err := json.Marshal(input.TreatmentRecordContent)
+		if err != nil {
+			return err
+		}
+
+		if hasDraft && savedKey == input.IdempotencyKey {
+			// Same key: if body also matches, this is a retry — return current unchanged.
+			// If body differs, the client has conflicting data.
+			var same bool
+			if err := tx.QueryRowContext(ctx, `SELECT $1::jsonb = $2::jsonb`, savedBody, newBody).Scan(&same); err != nil {
+				return err
+			}
+			if same {
+				result = current
+				return nil
+			}
+			return ErrVersionConflict
+		}
+
+		if current.Version != input.Version {
+			return ErrVersionConflict
+		}
+
+		if err := validateStaff(ctx, tx, tenantID, input.StaffID); err != nil {
+			return err
+		}
+		if err := validateMenuIDs(ctx, tx, tenantID, input.Items); err != nil {
+			return err
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO treatment_record_drafts (tenant_id, reservation_id, body, idempotency_key)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (tenant_id, reservation_id) DO UPDATE
+			SET body = $3, idempotency_key = $4, updated_at = now()
+		`, tenantID, reservationID, newBody, input.IdempotencyKey); err != nil {
+			return err
+		}
+
+		// Bump version so that others cannot complete without seeing this draft.
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE reservations SET version = version + 1, updated_at = now()
+			WHERE tenant_id = $1 AND id = $2
+		`, tenantID, reservationID); err != nil {
+			return err
+		}
+
+		result, err = getAdminBooking(ctx, tx, tenantID, reservationID)
+		return err
+	})
+	if err != nil {
+		return model.AdminReservation{}, err
+	}
+	return result, nil
 }

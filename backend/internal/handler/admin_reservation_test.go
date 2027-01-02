@@ -114,6 +114,7 @@ func (e *adminResvEnv) router(now time.Time, maskContacts bool) *gin.Engine {
 		middleware.RequireTenant(repository.NewTenantRepository(e.db)))
 	admin.GET("/reservations", h.ListReservationsByDate)
 	admin.GET("/reservations/recent", h.ListRecentReservations)
+	admin.PUT("/reservations/:reservationId/draft", h.SaveDraft)
 	admin.POST("/reservations/:reservationId/complete", h.CompleteReservation)
 	admin.POST("/reservations/:reservationId/reopen", h.ReopenReservation)
 	return r
@@ -189,12 +190,38 @@ func (e *adminResvEnv) completeWithKey(t *testing.T, r *gin.Engine, id string, v
 		"version":        version,
 		"idempotencyKey": key,
 		"staffId":        e.staffID,
+		"counselingNote": "",
 		"items":          []any{},
 	}
 	for k, v := range extras {
 		body[k] = v
 	}
 	return doMenuRequest(t, r, http.MethodPost, e.basePath+"/"+id+"/complete", e.token, body)
+}
+
+// savedDraft returns the content and the key that are saved for the reservation.
+func (e *adminResvEnv) savedDraft(t *testing.T, id string) string {
+	t.Helper()
+	var saved string
+	require.NoError(t, e.db.QueryRow(
+		`SELECT body::text || idempotency_key FROM treatment_record_drafts WHERE reservation_id = $1`, id).Scan(&saved))
+	return saved
+}
+
+// saveDraft sends a PUT draft request.
+func (e *adminResvEnv) saveDraft(t *testing.T, r *gin.Engine, id string, version int, key string, extras map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	body := map[string]any{
+		"version":        version,
+		"idempotencyKey": key,
+		"staffId":        e.staffID,
+		"counselingNote": "",
+		"items":          []any{},
+	}
+	for k, v := range extras {
+		body[k] = v
+	}
+	return doMenuRequest(t, r, http.MethodPut, e.basePath+"/"+id+"/draft", e.token, body)
 }
 
 func decodeAdminResv(t *testing.T, w *httptest.ResponseRecorder) model.AdminReservation {
@@ -575,15 +602,15 @@ func TestAdminReservations_BrokenRequest(t *testing.T) {
 	validStaff := e.staffID
 	// body → expected fields in the error
 	cases := map[string]string{
-		`{}`:               `["version","idempotencyKey","staffId","items"]`,
-		`{"version":null}`: `["version","idempotencyKey","staffId","items"]`,
-		`{"version":0}`:    `["version","idempotencyKey","staffId","items"]`,
-		`{"version":"1"}`:  `["version","idempotencyKey","staffId","items"]`,
-		`{"version":1.5}`:  `["version","idempotencyKey","staffId","items"]`,
-		`{"version":1,"idempotencyKey":"` + validKey + `","staffId":"` + validStaff + `"}`:                      `["items"]`,
-		`{"version":1,"idempotencyKey":"not-a-uuid","staffId":"` + validStaff + `","items":[]}`:                 `["idempotencyKey"]`,
-		`{"version":1,"idempotencyKey":"` + validKey + `","staffId":"x","items":[]}`:                            `["staffId"]`,
-		`{"version":1,"idempotencyKey":"` + validKey + `","staffId":"` + validStaff + `","items":[],"extra":1}`: `[]`,
+		`{}`:               `["version","idempotencyKey","staffId","counselingNote","items"]`,
+		`{"version":null}`: `["version","idempotencyKey","staffId","counselingNote","items"]`,
+		`{"version":0}`:    `["version","idempotencyKey","staffId","counselingNote","items"]`,
+		`{"version":"1"}`:  `["version","idempotencyKey","staffId","counselingNote","items"]`,
+		`{"version":1.5}`:  `["version","idempotencyKey","staffId","counselingNote","items"]`,
+		`{"version":1,"idempotencyKey":"` + validKey + `","staffId":"` + validStaff + `"}`:                                          `["counselingNote","items"]`,
+		`{"version":1,"idempotencyKey":"not-a-uuid","staffId":"` + validStaff + `","items":[],"counselingNote":""}`:                 `["idempotencyKey"]`,
+		`{"version":1,"idempotencyKey":"` + validKey + `","staffId":"x","items":[],"counselingNote":""}`:                            `["staffId"]`,
+		`{"version":1,"idempotencyKey":"` + validKey + `","staffId":"` + validStaff + `","items":[],"counselingNote":"","extra":1}`: `[]`,
 		`[1]`: `[]`,
 		``:    `[]`,
 	}
@@ -734,4 +761,531 @@ func TestAdminReservations_CrossTenant(t *testing.T) {
 	assert.JSONEq(t, `{"error":"invalid request","fields":["items"]}`, w.Body.String())
 	assert.Equal(t, "confirmed/1", e.state(t, id))
 	assert.Equal(t, 0, e.count(t, `SELECT count(*) FROM treatment_records`))
+}
+
+// ---------- 一時保存 ----------
+
+func TestAdminReservations_Draft(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(8, 12, 0), false)
+	id := e.book(t, jan(8, 10, 0))
+	menu2ID := insertMenuRow2(t, e.db, e.tenantID, "カラー", 3300, 45, true)
+	// an earlier visit, so that the counts are not just 0
+	insertTreatmentRecord(t, e.db, e.tenantID, e.customerID, e.staffID, nil, "2026-12-01", nil)
+	cr := newCustomerRouter(t, e, jan(8, 12, 0), false)
+	customers := func() string {
+		w := doSearch(t, cr, "shop", e.token, map[string]any{"query": "", "page": 1})
+		require.Equal(t, http.StatusOK, w.Code)
+		return w.Body.String()
+	}
+	before := customers()
+	assert.Contains(t, before, `"visitCount":1`)
+	assert.Contains(t, before, `"lastVisitedOn":"2026-12-01"`)
+
+	// save draft with all content fields
+	key1 := e.nextKey()
+	res := decodeAdminResv(t, e.saveDraft(t, r, id, 1, key1, map[string]any{
+		"totalPrice":     7700,
+		"content":        "施術内容",
+		"note":           "メモ",
+		"counselingNote": "問診内容",
+		"items":          []any{map[string]any{"menuId": menu2ID, "name": "カラー", "price": 3300, "durationMinutes": 45}},
+	}))
+	assert.Equal(t, "confirmed", res.Status)
+	assert.Equal(t, 2, res.Version)
+	assert.Nil(t, res.TreatmentRecordID)
+	require.NotNil(t, res.Draft)
+	assert.Equal(t, e.staffID, res.Draft.StaffID)
+	assert.Equal(t, "スタッフ", res.Draft.StaffName)
+	require.NotNil(t, res.Draft.TotalPrice)
+	assert.Equal(t, 7700, *res.Draft.TotalPrice)
+	require.NotNil(t, res.Draft.Content)
+	assert.Equal(t, "施術内容", *res.Draft.Content)
+	require.NotNil(t, res.Draft.Note)
+	assert.Equal(t, "メモ", *res.Draft.Note)
+	require.NotNil(t, res.Draft.CounselingNote)
+	assert.Equal(t, "問診内容", *res.Draft.CounselingNote)
+	assert.Equal(t, []model.TreatmentRecordItemInput{
+		{MenuID: &menu2ID, Name: "カラー", Price: 3300, DurationMinutes: ip(45)},
+	}, res.Draft.Items)
+	// treatment records not created; visit count and last visit unchanged
+	assert.Equal(t, 0, e.count(t, `SELECT count(*) FROM treatment_records WHERE reservation_id IS NOT NULL`))
+	assert.Equal(t, before, customers())
+
+	// second draft replaces first; row count stays 1
+	key2 := e.nextKey()
+	res2 := decodeAdminResv(t, e.saveDraft(t, r, id, 2, key2, map[string]any{"note": "新しいメモ"}))
+	assert.Equal(t, 3, res2.Version)
+	require.NotNil(t, res2.Draft)
+	require.NotNil(t, res2.Draft.Note)
+	assert.Equal(t, "新しいメモ", *res2.Draft.Note)
+	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM treatment_record_drafts`))
+
+	// complete with old version → 409, draft stays
+	w := e.completeWithKey(t, r, id, 1, e.nextKey(), nil)
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM treatment_record_drafts`))
+
+	// complete → draft deleted; draft is null
+	decodeAdminResv(t, e.completeWithKey(t, r, id, 3, e.nextKey(), nil))
+	assert.Equal(t, 0, e.count(t, `SELECT count(*) FROM treatment_record_drafts`))
+	assert.Nil(t, e.list(t, r, "").Reservations[0].Draft)
+
+	// old-API scenario: leftover draft on completed reservation → draft is null
+	e.exec(t, `INSERT INTO treatment_record_drafts (tenant_id, reservation_id, body, idempotency_key)
+		VALUES ($1, $2, '{}', $3)`, e.tenantID, id, e.nextKey())
+	completedRes := e.list(t, r, "").Reservations[0]
+	assert.Nil(t, completedRes.Draft, "completed reservation has no draft")
+
+	// reopen → leftover draft also deleted
+	decodeAdminResv(t, e.post(t, r, id, "reopen", completedRes.Version))
+	assert.Equal(t, 0, e.count(t, `SELECT count(*) FROM treatment_record_drafts`))
+}
+
+// Idempotency, version, and retry semantics for draft save.
+func TestAdminReservations_DraftIdempotency(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(8, 12, 0), false)
+	id := e.book(t, jan(8, 10, 0))
+
+	// save first draft
+	key1 := e.nextKey()
+	body1 := map[string]any{"note": "メモ"}
+	res1 := decodeAdminResv(t, e.saveDraft(t, r, id, 1, key1, body1))
+	assert.Equal(t, 2, res1.Version)
+
+	// same key + same body → 200, version does not advance
+	res1b := decodeAdminResv(t, e.saveDraft(t, r, id, 1, key1, body1))
+	assert.Equal(t, res1, res1b)
+
+	// same key + different body → 409, draft unchanged
+	w := e.saveDraft(t, r, id, 1, key1, map[string]any{"note": "違う"})
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.JSONEq(t, `{"error":"version conflict"}`, w.Body.String())
+	assert.Equal(t, res1, e.list(t, r, "").Reservations[0])
+
+	// after someone else replaces the draft: old key + old version → 409
+	key2 := e.nextKey()
+	body2 := map[string]any{"note": "ほかの人"}
+	decodeAdminResv(t, e.saveDraft(t, r, id, 2, key2, body2))
+	saved := e.savedDraft(t, id)
+	w = e.saveDraft(t, r, id, 1, key1, body1) // old key, old version
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Equal(t, saved, e.savedDraft(t, id))
+
+	// old version + different key → 409, draft unchanged
+	w = e.saveDraft(t, r, id, 1, e.nextKey(), map[string]any{"note": "古い画面"})
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Equal(t, saved, e.savedDraft(t, id))
+	assert.Equal(t, "confirmed/3", e.state(t, id))
+	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM treatment_record_drafts`))
+}
+
+// Completing or reopening when there is an unread draft causes a 409.
+func TestAdminReservations_DraftBlocksComplete(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(8, 12, 0), false)
+	id := e.book(t, jan(8, 10, 0))
+
+	e.saveDraft(t, r, id, 1, e.nextKey(), map[string]any{"note": "先の人"}) // version becomes 2
+	saved := e.savedDraft(t, id)
+
+	// complete with the version before the draft → 409, draft stays
+	w := e.completeWithKey(t, r, id, 1, e.nextKey(), nil)
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.JSONEq(t, `{"error":"version conflict"}`, w.Body.String())
+	assert.Equal(t, "confirmed/2", e.state(t, id))
+	assert.Equal(t, saved, e.savedDraft(t, id))
+}
+
+// A failure after the draft was deleted brings it back.
+func TestAdminReservations_DraftRollbackOnFailure(t *testing.T) {
+	e := newAdminResvEnv(t)
+	id := e.book(t, jan(8, 10, 0))
+	r := e.router(jan(8, 12, 0), false)
+
+	e.saveDraft(t, r, id, 1, e.nextKey(), map[string]any{"note": "下書き"}) // version = 2
+	saved := e.savedDraft(t, id)
+
+	// The update of the reservation comes last. It fails only when the draft is already gone.
+	e.exec(t, `
+		CREATE FUNCTION fail_after_draft() RETURNS trigger LANGUAGE plpgsql AS
+			$$ BEGIN
+				IF NOT EXISTS (SELECT 1 FROM treatment_record_drafts) THEN RAISE EXCEPTION 'forced failure'; END IF;
+				RETURN NEW;
+			END $$;
+		CREATE TRIGGER fail_after_draft BEFORE UPDATE ON reservations FOR EACH ROW EXECUTE FUNCTION fail_after_draft()`)
+
+	w := e.completeWithKey(t, r, id, 2, e.nextKey(), map[string]any{
+		"items": []any{map[string]any{"name": "テスト", "price": 1000}},
+	})
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	// draft and reservation unchanged
+	assert.Equal(t, "confirmed/2", e.state(t, id))
+	assert.Equal(t, saved, e.savedDraft(t, id))
+	assert.Equal(t, 0, e.count(t, `SELECT count(*) FROM treatment_records`))
+}
+
+// Draft is not allowed for completed, cancelled, blocked, or other-tenant reservations.
+func TestAdminReservations_DraftNotAllowed(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(8, 12, 0), false)
+	completed := e.book(t, jan(8, 9, 0))
+	cancelled := e.book(t, jan(8, 10, 0))
+	blocked := insertBlockReservation(t, e.db, e.tenantID, e.staffID, jan(8, 13, 0), jan(8, 14, 0))
+	other := newAdminResvShop(t, e.db, "draft-other").book(t, jan(8, 11, 0))
+
+	decodeAdminResv(t, e.complete(t, r, completed, 1))
+	e.cancel(t, cancelled)
+
+	for _, id := range []string{completed, cancelled} {
+		w := e.saveDraft(t, r, id, 2, e.nextKey(), nil)
+		assert.Equal(t, http.StatusConflict, w.Code, id)
+		assert.JSONEq(t, `{"error":"invalid status"}`, w.Body.String(), id)
+	}
+	for _, id := range []string{blocked, other, "00000000-0000-0000-0000-000000000000", "not-a-uuid"} {
+		w := e.saveDraft(t, r, id, 1, e.nextKey(), nil)
+		assert.Equal(t, http.StatusNotFound, w.Code, id)
+	}
+	assert.Equal(t, 0, e.count(t, `SELECT count(*) FROM treatment_record_drafts`))
+}
+
+// Other tenant's staff or menu IDs are rejected for draft.
+func TestAdminReservations_DraftCrossTenant(t *testing.T) {
+	e := newAdminResvEnv(t)
+	other := newAdminResvShop(t, e.db, "draft-cross")
+	r := e.router(jan(8, 12, 0), false)
+	id := e.book(t, jan(8, 10, 0))
+
+	w := e.saveDraft(t, r, id, 1, e.nextKey(), map[string]any{"staffId": other.staffID})
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.JSONEq(t, `{"error":"invalid request","fields":["staffId"]}`, w.Body.String())
+
+	w = e.saveDraft(t, r, id, 1, e.nextKey(), map[string]any{
+		"items": []any{map[string]any{"menuId": other.menuID, "name": "X", "price": 100}},
+	})
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.JSONEq(t, `{"error":"invalid request","fields":["items"]}`, w.Body.String())
+	assert.Equal(t, "confirmed/1", e.state(t, id))
+	assert.Equal(t, 0, e.count(t, `SELECT count(*) FROM treatment_record_drafts`))
+}
+
+func TestAdminReservations_DraftValidation(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(8, 12, 0), false)
+	id := e.book(t, jan(8, 10, 0))
+	validKey := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	validStaff := e.staffID
+	cases := map[string]string{
+		`{}`:               `["version","idempotencyKey","staffId","counselingNote","items"]`,
+		`{"version":null}`: `["version","idempotencyKey","staffId","counselingNote","items"]`,
+		`{"version":0}`:    `["version","idempotencyKey","staffId","counselingNote","items"]`,
+		`{"version":1,"idempotencyKey":"` + validKey + `","staffId":"` + validStaff + `"}`:                                          `["counselingNote","items"]`,
+		`{"version":1,"idempotencyKey":"not-a-uuid","staffId":"` + validStaff + `","items":[],"counselingNote":""}`:                 `["idempotencyKey"]`,
+		`{"version":1,"idempotencyKey":"` + validKey + `","staffId":"x","items":[],"counselingNote":""}`:                            `["staffId"]`,
+		`{"version":1,"idempotencyKey":"` + validKey + `","staffId":"` + validStaff + `","items":[],"counselingNote":"","extra":1}`: `[]`,
+		`[1]`: `[]`,
+		``:    `[]`,
+	}
+	for body, fields := range cases {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, e.basePath+"/"+id+"/draft", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: middleware.CookieName, Value: e.token})
+		r.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusBadRequest, w.Code, body)
+		assert.JSONEq(t, `{"error":"invalid request","fields":`+fields+`}`, w.Body.String(), body)
+	}
+	assert.Equal(t, "confirmed/1", e.state(t, id))
+
+	// auth: no login → 401, other tenant → 404
+	stranger := newAdminResvShop(t, e.db, "draft-auth-other").token
+	draftBody := map[string]any{
+		"version": 1, "idempotencyKey": validKey,
+		"staffId": validStaff, "items": []any{}, "counselingNote": "",
+	}
+	assert.Equal(t, http.StatusUnauthorized, doMenuRequest(t, r, http.MethodPut, e.basePath+"/"+id+"/draft", "", draftBody).Code)
+	assert.Equal(t, http.StatusNotFound, doMenuRequest(t, r, http.MethodPut, e.basePath+"/"+id+"/draft", stranger, draftBody).Code)
+	assert.Equal(t, "confirmed/1", e.state(t, id))
+}
+
+func TestAdminReservations_DraftLargestBody(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(8, 12, 0), false)
+	id := e.book(t, jan(8, 10, 0))
+
+	items := make([]any, 20)
+	for i := range items {
+		items[i] = map[string]any{"menuId": e.menuID, "name": strings.Repeat("💅", 49) + string(rune('A'+i)), "price": 1_000_000, "durationMinutes": 600}
+	}
+	long := strings.Repeat("💅", 2000)
+	res := decodeAdminResv(t, e.saveDraft(t, r, id, 1, e.nextKey(), map[string]any{
+		"content": long, "note": long, "counselingNote": long, "items": items,
+	}))
+	require.NotNil(t, res.Draft)
+	assert.Equal(t, long, *res.Draft.Content)
+	assert.Equal(t, long, *res.Draft.Note)
+	assert.Equal(t, long, *res.Draft.CounselingNote)
+	assert.Len(t, res.Draft.Items, 20)
+}
+
+// Concurrent draft with same version and different keys: one succeeds, one gets 409.
+func TestAdminReservations_DraftConcurrent(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(8, 12, 0), false)
+	id := e.book(t, jan(8, 10, 0))
+
+	// same key + same body concurrent → both 200, version advances only once
+	key1 := e.nextKey()
+	body1 := map[string]any{"note": "同じ"}
+	results := make([]*httptest.ResponseRecorder, 5)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = e.saveDraft(t, r, id, 1, key1, body1)
+		}()
+	}
+	wg.Wait()
+	assert.Equal(t, map[string]int{"200": 5}, countResults(results))
+	version := decodeAdminResv(t, results[0]).Version
+	for _, w := range results {
+		assert.Equal(t, version, decodeAdminResv(t, w).Version)
+	}
+
+	// same version + different keys: one 200, one 409; winner's body is saved
+	key2, key3 := e.nextKey(), e.nextKey()
+	body2 := map[string]any{"note": "先"}
+	body3 := map[string]any{"note": "後"}
+	var r2, r3 *httptest.ResponseRecorder
+	var wg2 sync.WaitGroup
+	wg2.Add(2)
+	go func() { defer wg2.Done(); r2 = e.saveDraft(t, r, id, version, key2, body2) }()
+	go func() { defer wg2.Done(); r3 = e.saveDraft(t, r, id, version, key3, body3) }()
+	wg2.Wait()
+	assert.Equal(t, map[string]int{"200": 1, "409 version conflict": 1}, countResults([]*httptest.ResponseRecorder{r2, r3}))
+	winner := "先"
+	if r3.Code == http.StatusOK {
+		winner = "後"
+	}
+	saved := e.list(t, r, "").Reservations[0]
+	require.NotNil(t, saved.Draft)
+	require.NotNil(t, saved.Draft.Note)
+	assert.Equal(t, winner, *saved.Draft.Note)
+	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM treatment_record_drafts`))
+}
+
+// draft appears in list, recent, and customer upcoming; staffName returned even
+// after the staff member is deactivated or deleted.
+func TestAdminReservations_DraftInList(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(8, 12, 0), false)
+	id := e.book(t, jan(8, 10, 0))
+
+	staff2ID := insertActiveStaff(t, e.db, e.tenantID, "スタッフ2")
+	e.saveDraft(t, r, id, 1, e.nextKey(), map[string]any{"staffId": staff2ID, "note": "メモ"})
+
+	checkDraft := func(res model.AdminReservation) {
+		t.Helper()
+		require.NotNil(t, res.Draft, "draft must be present")
+		assert.Equal(t, staff2ID, res.Draft.StaffID)
+		assert.Equal(t, "スタッフ2", res.Draft.StaffName)
+		require.NotNil(t, res.Draft.Note)
+		assert.Equal(t, "メモ", *res.Draft.Note)
+	}
+
+	checkDraft(e.list(t, r, "").Reservations[0])
+	checkDraft(e.list(t, r, "/recent").Reservations[0])
+	cr := newCustomerRouter(t, e, jan(8, 9, 0), false) // before the booking ends so it appears in upcoming
+	detail := decodeCustomer(t, doGetCustomer(t, cr, "shop", e.token, e.customerID))
+	require.Len(t, detail.Upcoming, 1)
+	checkDraft(detail.Upcoming[0])
+
+	// deactivate staff2 → staffName still returned
+	e.exec(t, `UPDATE staff SET is_active = false WHERE id = $1`, staff2ID)
+	checkDraft(e.list(t, r, "").Reservations[0])
+
+	// delete staff2 → staffName still returned
+	e.exec(t, `UPDATE staff SET deleted_at = now() WHERE id = $1`, staff2ID)
+	checkDraft(e.list(t, r, "").Reservations[0])
+}
+
+// DEMO_MODE masks phone/email in the draft response (first save and retry).
+func TestAdminReservations_DraftMask(t *testing.T) {
+	e := newAdminResvEnv(t)
+	id := e.book(t, jan(5, 10, 0))
+	masked := e.router(jan(5, 9, 0), true)
+	key1 := e.nextKey()
+
+	e.exec(t, `UPDATE reservations SET request_note = '連絡は09012345678かtaro@example.comへ' WHERE id = $1`, id)
+
+	// the first time, and the same key and body again
+	for range 2 {
+		w := e.saveDraft(t, masked, id, 1, key1, nil)
+		require.Equal(t, http.StatusOK, w.Code)
+		body := w.Body.String()
+		assert.Contains(t, body, "090******78")
+		assert.Contains(t, body, "連絡は***か***")
+		assert.NotContains(t, body, "09012345678")
+		assert.NotContains(t, body, "taro@")
+	}
+}
+
+// When saving a draft fails, counseling note and draft content are not logged.
+func TestAdminReservations_DraftLog(t *testing.T) {
+	e := newAdminResvEnv(t)
+	id := e.book(t, jan(8, 10, 0))
+	e.exec(t, `
+		CREATE FUNCTION fail_draft_log() RETURNS trigger LANGUAGE plpgsql AS
+			$$ BEGIN RAISE EXCEPTION 'fail テスト タロウ 09012345678 秘密の問診 下書き内容'; END $$;
+		CREATE TRIGGER fail_draft_log BEFORE INSERT ON treatment_record_drafts FOR EACH ROW EXECUTE FUNCTION fail_draft_log()`)
+
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	w := e.saveDraft(t, e.router(jan(8, 12, 0), false), id, 1, e.nextKey(), map[string]any{
+		"counselingNote": "秘密の問診",
+		"content":        "下書き内容",
+	})
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.JSONEq(t, `{"error":"internal error"}`, w.Body.String())
+	assert.Contains(t, logged.String(), "SQLSTATE P0001")
+	for _, private := range []string{"テスト タロウ", "09012345678", "秘密の問診", "下書き内容"} {
+		assert.NotContains(t, logged.String(), private)
+	}
+	assert.Equal(t, "confirmed/1", e.state(t, id))
+	assert.Equal(t, 0, e.count(t, `SELECT count(*) FROM treatment_record_drafts`))
+}
+
+// ---------- 問診 ----------
+
+// counselingNote absent or null → 400 for all three write APIs; "" → 200 stored as null.
+func TestCounselingNote_Validation(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(8, 12, 0), false)
+	cr := newCustomerRouter(t, e, jan(8, 12, 0), false)
+	id := e.book(t, jan(8, 10, 0))
+	validKey := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	validKey2 := "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
+	base := func(key string) map[string]any {
+		return map[string]any{
+			"version": 1, "idempotencyKey": key,
+			"staffId": e.staffID, "items": []any{},
+		}
+	}
+
+	// complete: absent → 400
+	b := base(validKey)
+	delete(b, "counselingNote")
+	assert.Equal(t, http.StatusBadRequest, doMenuRequest(t, r, http.MethodPost, e.basePath+"/"+id+"/complete", e.token, b).Code)
+
+	// complete: null → 400
+	b = base(validKey)
+	b["counselingNote"] = nil
+	assert.Equal(t, http.StatusBadRequest, doMenuRequest(t, r, http.MethodPost, e.basePath+"/"+id+"/complete", e.token, b).Code)
+
+	// complete: "" → 200, returned as null
+	b = base(validKey)
+	b["counselingNote"] = ""
+	res := decodeAdminResv(t, doMenuRequest(t, r, http.MethodPost, e.basePath+"/"+id+"/complete", e.token, b))
+	assert.Equal(t, "completed", res.Status)
+	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM treatment_records WHERE counseling_note IS NULL`))
+
+	// reopen to test draft and update (version becomes 3)
+	decodeAdminResv(t, e.post(t, r, id, "reopen", 2))
+
+	baseV := func(key string, ver int) map[string]any {
+		return map[string]any{
+			"version": ver, "idempotencyKey": key,
+			"staffId": e.staffID, "items": []any{},
+		}
+	}
+
+	// draft: absent → 400
+	b = baseV(validKey2, 3)
+	delete(b, "counselingNote")
+	assert.Equal(t, http.StatusBadRequest, doMenuRequest(t, r, http.MethodPut, e.basePath+"/"+id+"/draft", e.token, b).Code)
+
+	// draft: null → 400
+	b = baseV(validKey2, 3)
+	b["counselingNote"] = nil
+	assert.Equal(t, http.StatusBadRequest, doMenuRequest(t, r, http.MethodPut, e.basePath+"/"+id+"/draft", e.token, b).Code)
+
+	assert.Equal(t, "confirmed/3", e.state(t, id), "bad requests must not change state")
+
+	// draft: "" → 200, stored and returned as null; version becomes 4
+	b = baseV(validKey2, 3)
+	b["counselingNote"] = ""
+	draftRes := decodeAdminResv(t, doMenuRequest(t, r, http.MethodPut, e.basePath+"/"+id+"/draft", e.token, b))
+	require.NotNil(t, draftRes.Draft)
+	assert.Nil(t, draftRes.Draft.CounselingNote)
+
+	// complete again to get a record for update test (version is 4)
+	validKey3 := "cccccccc-cccc-cccc-cccc-cccccccccccc"
+	b = baseV(validKey3, 4)
+	b["counselingNote"] = ""
+	recRes := decodeAdminResv(t, doMenuRequest(t, r, http.MethodPost, e.basePath+"/"+id+"/complete", e.token, b))
+	require.NotNil(t, recRes.TreatmentRecordID)
+	recID := *recRes.TreatmentRecordID
+
+	// update record: absent → 400
+	e.exec(t, `UPDATE treatment_records SET counseling_note = '消えない問診' WHERE id = $1`, recID)
+	at := e.recordUpdatedAt(t, recID)
+	assert.Equal(t, http.StatusBadRequest, doMenuRequest(t, cr, http.MethodPut, "/api/admin/tenants/shop/treatment-records/"+recID, e.token,
+		map[string]any{"staffId": e.staffID, "items": []any{}, "updatedAt": at}).Code)
+
+	// update record: null → 400
+	assert.Equal(t, http.StatusBadRequest, doMenuRequest(t, cr, http.MethodPut, "/api/admin/tenants/shop/treatment-records/"+recID, e.token,
+		map[string]any{"staffId": e.staffID, "items": []any{}, "counselingNote": nil, "updatedAt": at}).Code)
+
+	// update record absent/null → state unchanged (completed/5 from the final complete)
+	assert.Equal(t, "completed/5", e.state(t, id), "bad update requests must not change state")
+	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM treatment_records WHERE id = $1 AND counseling_note = '消えない問診'`, recID))
+
+	// update record: "" → 200, returned as null
+	w := doMenuRequest(t, cr, http.MethodPut, "/api/admin/tenants/shop/treatment-records/"+recID, e.token,
+		map[string]any{"staffId": e.staffID, "items": []any{}, "counselingNote": "", "updatedAt": at})
+	assert.Nil(t, decodeTreatmentRecord(t, w).CounselingNote)
+	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM treatment_records WHERE id = $1 AND counseling_note IS NULL`, recID))
+}
+
+// counselingNote is saved by complete and update record and appears in customer detail.
+// The customer's counselingNote field is not changed.
+func TestCounselingNote_Persistence(t *testing.T) {
+	e := newAdminResvEnv(t)
+	r := e.router(jan(8, 12, 0), false)
+	cr := newCustomerRouter(t, e, jan(8, 12, 0), false)
+	e.exec(t, `UPDATE customers SET counseling_note = '元の問診' WHERE id = $1`, e.customerID)
+
+	id := e.book(t, jan(8, 10, 0))
+
+	// complete with counselingNote
+	res := decodeAdminResv(t, e.completeWithKey(t, r, id, 1, e.nextKey(), map[string]any{"counselingNote": "初回の問診"}))
+	require.NotNil(t, res.TreatmentRecordID)
+	recID := *res.TreatmentRecordID
+
+	// returned in customer records
+	rec := decodeCustomer(t, doGetCustomer(t, cr, "shop", e.token, e.customerID)).Records[0]
+	require.NotNil(t, rec.CounselingNote)
+	assert.Equal(t, "初回の問診", *rec.CounselingNote)
+
+	// update record with a different counselingNote
+	rec2 := decodeTreatmentRecord(t, e.updateRecord(t, cr, recID, map[string]any{
+		"staffId": e.staffID, "items": []any{}, "counselingNote": "更新後の問診",
+	}))
+	require.NotNil(t, rec2.CounselingNote)
+	assert.Equal(t, "更新後の問診", *rec2.CounselingNote)
+
+	// updated value appears in customer records
+	rec3 := decodeCustomer(t, doGetCustomer(t, cr, "shop", e.token, e.customerID)).Records[0]
+	require.NotNil(t, rec3.CounselingNote)
+	assert.Equal(t, "更新後の問診", *rec3.CounselingNote)
+
+	// customer-level counselingNote unchanged
+	customer := decodeCustomer(t, doGetCustomer(t, cr, "shop", e.token, e.customerID)).Customer
+	require.NotNil(t, customer.CounselingNote)
+	assert.Equal(t, "元の問診", *customer.CounselingNote)
 }

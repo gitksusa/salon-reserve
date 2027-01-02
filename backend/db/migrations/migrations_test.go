@@ -119,6 +119,40 @@ func TestMigration_EnableStaffSelection(t *testing.T) {
 	assert.True(t, existingVal, "down migration must not change rows")
 }
 
+func TestMigration_AddRecordDrafts(t *testing.T) {
+	db := openMigrationTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { resetSchema(t, db) })
+	resetSchema(t, db)
+
+	upFiles, err := filepath.Glob("*.up.sql")
+	require.NoError(t, err)
+	sort.Strings(upFiles)
+
+	for _, f := range upFiles {
+		if strings.HasPrefix(f, "000014") {
+			break
+		}
+		content, err := os.ReadFile(f)
+		require.NoError(t, err, "read %s", f)
+		_, err = db.Exec(string(content))
+		require.NoError(t, err, "apply %s", f)
+	}
+
+	up14, err := os.ReadFile("000014_add_record_drafts.up.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(up14))
+	require.NoError(t, err, "000014 up")
+
+	down14, err := os.ReadFile("000014_add_record_drafts.down.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(down14))
+	require.NoError(t, err, "000014 down")
+
+	_, err = db.Exec(string(up14))
+	require.NoError(t, err, "000014 up again")
+}
+
 func TestMigrationsUpDown(t *testing.T) {
 	db := openMigrationTestDB(t)
 	t.Cleanup(func() { db.Close() })

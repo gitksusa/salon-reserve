@@ -18,7 +18,7 @@ func updatedAtSQL(alias string) string {
 
 // treatmentRecordCols is the SELECT column list for reading a treatment record.
 var treatmentRecordCols = `tr.id, to_char(tr.visited_on, 'YYYY-MM-DD'), tr.staff_id, s.name, tr.total_price,
-	tr.content, tr.note, r.request_note, tr.reservation_id, ` + updatedAtSQL("tr") + `,
+	tr.content, tr.note, tr.counseling_note, r.request_note, tr.reservation_id, ` + updatedAtSQL("tr") + `,
 	to_char(r.start_at AT TIME ZONE 'Asia/Tokyo', 'HH24:MI'),
 	to_char(r.end_at AT TIME ZONE 'Asia/Tokyo', 'HH24:MI'), r.version`
 
@@ -31,7 +31,7 @@ func scanRecord(row interface{ Scan(dest ...any) error }) (model.TreatmentRecord
 	rec.Items = []model.TreatmentRecordItem{}
 	err := row.Scan(
 		&rec.ID, &rec.VisitedOn, &rec.StaffID, &rec.StaffName, &rec.TotalPrice,
-		&rec.Content, &rec.Note, &rec.RequestNote, &rec.ReservationID, &rec.UpdatedAt,
+		&rec.Content, &rec.Note, &rec.CounselingNote, &rec.RequestNote, &rec.ReservationID, &rec.UpdatedAt,
 		&rec.StartTime, &rec.EndTime, &rec.ReservationVersion,
 	)
 	return rec, err
@@ -66,7 +66,37 @@ func readOneRecord(ctx context.Context, q sqlQuerier, tenantID, recordID string)
 		}
 		rec.Items = append(rec.Items, item)
 	}
-	return rec, irows.Err()
+	if err := irows.Err(); err != nil {
+		return model.TreatmentRecord{}, err
+	}
+
+	if rec.ReservationID != nil {
+		rirows, err := q.QueryContext(ctx, `
+			SELECT menu_id, menu_name, price
+			FROM reservation_items
+			WHERE tenant_id = $1 AND reservation_id = $2 AND deleted_at IS NULL
+			ORDER BY created_at, id
+		`, tenantID, *rec.ReservationID)
+		if err != nil {
+			return model.TreatmentRecord{}, err
+		}
+		defer rirows.Close()
+		reserved := []model.ReservedItem{}
+		for rirows.Next() {
+			var item model.ReservedItem
+			if err := rirows.Scan(&item.MenuID, &item.Name, &item.Price); err != nil {
+				return model.TreatmentRecord{}, err
+			}
+			reserved = append(reserved, item)
+		}
+		if err := rirows.Err(); err != nil {
+			return model.TreatmentRecord{}, err
+		}
+		rec.ReservedItems = reserved
+		rec.IsItemAdded, rec.IsItemChanged = compareItems(reserved, rec.Items)
+	}
+
+	return rec, nil
 }
 
 // readRecordsByCustomer reads all treatment records for a customer (newest first),
@@ -84,6 +114,8 @@ func readRecordsByCustomer(ctx context.Context, q sqlQuerier, tenantID, customer
 	records := []model.TreatmentRecord{}
 	recIndex := map[string]int{}
 	recIDs := []string{}
+	resvIDSet := map[string]bool{}
+	resvIDs := []string{}
 	for rows.Next() {
 		rec, err := scanRecord(rows)
 		if err != nil {
@@ -91,6 +123,10 @@ func readRecordsByCustomer(ctx context.Context, q sqlQuerier, tenantID, customer
 		}
 		recIndex[rec.ID] = len(records)
 		recIDs = append(recIDs, rec.ID)
+		if rec.ReservationID != nil && !resvIDSet[*rec.ReservationID] {
+			resvIDSet[*rec.ReservationID] = true
+			resvIDs = append(resvIDs, *rec.ReservationID)
+		}
 		records = append(records, rec)
 	}
 	if err := rows.Err(); err != nil {
@@ -120,7 +156,49 @@ func readRecordsByCustomer(ctx context.Context, q sqlQuerier, tenantID, customer
 		idx := recIndex[recID]
 		records[idx].Items = append(records[idx].Items, item)
 	}
-	return records, irows.Err()
+	if err := irows.Err(); err != nil {
+		return nil, err
+	}
+
+	if len(resvIDs) == 0 {
+		return records, nil
+	}
+
+	// Bulk-fetch reservation items for comparison (one query, not one per record).
+	resvItemMap := map[string][]model.ReservedItem{}
+	for _, id := range resvIDs {
+		resvItemMap[id] = []model.ReservedItem{}
+	}
+	rirows, err := q.QueryContext(ctx, `
+		SELECT reservation_id, menu_id, menu_name, price
+		FROM reservation_items
+		WHERE tenant_id = $1 AND reservation_id = ANY($2) AND deleted_at IS NULL
+		ORDER BY created_at, id
+	`, tenantID, pq.Array(resvIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rirows.Close()
+	for rirows.Next() {
+		var resvID string
+		var item model.ReservedItem
+		if err := rirows.Scan(&resvID, &item.MenuID, &item.Name, &item.Price); err != nil {
+			return nil, err
+		}
+		resvItemMap[resvID] = append(resvItemMap[resvID], item)
+	}
+	if err := rirows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i, rec := range records {
+		if rec.ReservationID != nil {
+			reserved := resvItemMap[*rec.ReservationID]
+			records[i].ReservedItems = reserved
+			records[i].IsItemAdded, records[i].IsItemChanged = compareItems(reserved, rec.Items)
+		}
+	}
+	return records, nil
 }
 
 type TreatmentRecordRepository interface {
@@ -226,9 +304,9 @@ func (r *postgresTreatmentRecordRepository) UpdateTreatmentRecord(ctx context.Co
 
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE treatment_records
-			SET staff_id = $3, total_price = $4, content = $5, note = $6, updated_at = clock_timestamp()
+			SET staff_id = $3, total_price = $4, content = $5, note = $6, counseling_note = $7, updated_at = clock_timestamp()
 			WHERE tenant_id = $1 AND id = $2
-		`, tenantID, recordID, input.StaffID, input.TotalPrice, input.Content, input.Note); err != nil {
+		`, tenantID, recordID, input.StaffID, input.TotalPrice, input.Content, input.Note, input.CounselingNote); err != nil {
 			return err
 		}
 

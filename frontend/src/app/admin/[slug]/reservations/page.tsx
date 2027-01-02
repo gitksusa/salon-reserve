@@ -114,6 +114,9 @@ function ReservationRow({
         <div className="min-w-0 flex-1 break-words pr-6">
           <p className="flex flex-wrap items-center gap-2 font-medium text-gray-800">
             {when}
+            {res.status === 'confirmed' && res.draft && (
+              <span className="text-xs px-1.5 py-0.5 rounded bg-gray-600 text-white">途中</span>
+            )}
             {res.status === 'completed' && <span className="text-xs text-green-700">来店完了</span>}
             {res.status === 'cancelled' && (
               <span className="text-xs px-1.5 py-0.5 rounded bg-gray-600 text-white">取消</span>
@@ -147,7 +150,7 @@ function ReservationRow({
             className="relative z-10 mt-2 w-full @lg:mt-0 @lg:mr-6 @lg:w-auto @lg:shrink-0"
             data-leave
           >
-            来店完了にする
+            {res.draft ? '記録の続きを書く' : '来店完了にする'}
           </SecondaryButton>
         )}
         {res.status === 'completed' && (
@@ -426,6 +429,19 @@ function Reservations() {
     )
   }
 
+  function handleDraftSaved(updated: AdminReservation, isOpen: boolean) {
+    reloadIfOld(isOpen)
+    if (!isOpen) return
+    setShown(
+      (prev) =>
+        prev && {
+          ...prev,
+          reservations: prev.reservations.map((r) => (r.id === updated.id ? updated : r)),
+        },
+    )
+    setOpenedVisit(updated)
+  }
+
   function handleCompleted(updated: AdminReservation, isOpen: boolean) {
     reloadIfOld(isOpen)
     if (!isOpen) return
@@ -448,6 +464,12 @@ function Reservations() {
 
   // Undoing the visit needs the version that the save has just made
   function handleRecordSaved(record: TreatmentRecord, isOpen: boolean) {
+    const listed = shown?.reservations.find((r) => r.id === record.reservationId)
+    // The visit was completed on another screen after the list was loaded
+    if (listed && listed.treatmentRecordId !== record.id) {
+      setLoadCount((n) => n + 1)
+      return
+    }
     reloadIfOld(isOpen)
     const version = record.reservationVersion
     if (!isOpen || version === null) return
@@ -562,6 +584,7 @@ function Reservations() {
             completedRecordId={completedRecordId}
             onCompletedClose={() => setCompletedRecordId(null)}
             onCompleted={handleCompleted}
+            onDraftSaved={handleDraftSaved}
             onCustomerSaved={handleCustomerSaved}
             onRecordSaved={handleRecordSaved}
           />

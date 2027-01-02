@@ -25,7 +25,7 @@ import (
 // "updatedAt" in body to send something else.
 func (e *adminResvEnv) updateRecord(t *testing.T, r *gin.Engine, recordID string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	sent := map[string]any{"updatedAt": e.recordUpdatedAt(t, recordID)}
+	sent := map[string]any{"updatedAt": e.recordUpdatedAt(t, recordID), "counselingNote": ""}
 	maps.Copy(sent, body)
 	return doMenuRequest(t, r, http.MethodPut, "/api/admin/tenants/shop/treatment-records/"+recordID, e.token, sent)
 }
@@ -112,7 +112,8 @@ func TestTreatmentRecord_UpdateAllFields(t *testing.T) {
 		ID: otherRecID, VisitedOn: "2027-01-07", StaffID: e.staffID, StaffName: "スタッフ", TotalPrice: detail.Records[1].TotalPrice,
 		ReservationID: detail.Records[1].ReservationID, UpdatedAt: detail.Records[1].UpdatedAt,
 		StartTime: sp("10:00"), EndTime: sp("11:00"), ReservationVersion: ip(2),
-		Items: []model.TreatmentRecordItem{{MenuID: &e.menuID, Name: "ほかの記録", Price: 5500, DurationMinutes: ip(60)}},
+		Items:         []model.TreatmentRecordItem{{MenuID: &e.menuID, Name: "ほかの記録", Price: 5500, DurationMinutes: ip(60)}},
+		ReservedItems: []model.ReservedItem{{MenuID: &e.menuID, Name: "ほかの記録", Price: 5500}},
 	}, detail.Records[1])
 
 	// reservation items unchanged
@@ -231,8 +232,10 @@ func TestTreatmentRecord_LargestBody(t *testing.T) {
 	}
 	long := strings.Repeat("💅", 2000)
 	rec := decodeTreatmentRecord(t, e.updateRecord(t, cr, recID, map[string]any{
-		"staffId": e.staffID, "totalPrice": 1_000_000, "content": long, "note": long, "items": items,
+		"staffId": e.staffID, "totalPrice": 1_000_000, "content": long, "note": long, "counselingNote": long, "items": items,
 	}))
+	require.NotNil(t, rec.CounselingNote)
+	assert.Equal(t, long, *rec.CounselingNote)
 	assert.Equal(t, long, *rec.Note)
 	order := ""
 	for _, item := range rec.Items {
@@ -240,7 +243,7 @@ func TestTreatmentRecord_LargestBody(t *testing.T) {
 	}
 	assert.Equal(t, "ABCDEFGHIJKLMNOPQRST", order)
 
-	w := e.updateRecord(t, cr, recID, map[string]any{"staffId": e.staffID, "items": []any{}, "note": strings.Repeat("a", 32*1024)})
+	w := e.updateRecord(t, cr, recID, map[string]any{"staffId": e.staffID, "items": []any{}, "note": strings.Repeat("a", 41*1024)})
 	assert.JSONEq(t, `{"error":"invalid request","fields":[]}`, w.Body.String())
 }
 
@@ -376,7 +379,7 @@ func TestTreatmentRecord_ConcurrentUpdate(t *testing.T) {
 		wg.Go(func() {
 			name := string(rune('A' + i))
 			results[i] = doMenuRequest(t, cr, http.MethodPut, "/api/admin/tenants/shop/treatment-records/"+recID, e.token, map[string]any{
-				"staffId": e.staffID, "updatedAt": opened, "content": name,
+				"staffId": e.staffID, "updatedAt": opened, "counselingNote": "", "content": name,
 				"items": []any{map[string]any{"name": name, "price": 1}, map[string]any{"name": name, "price": 2}},
 			})
 		})
@@ -469,4 +472,135 @@ func TestCustomerGet_WhileSaving(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+}
+
+// ---------- 予約との違いの印 ----------
+
+func TestItemBadges(t *testing.T) {
+	e := newAdminResvEnv(t)
+	cr := newCustomerRouter(t, e, jan(20, 12, 0), false)
+	menu2ID := insertMenuRow2(t, e.db, e.tenantID, "カラー", 3300, 45, true)
+
+	readRecord := func(recID string) model.TreatmentRecord {
+		t.Helper()
+		recs := decodeCustomer(t, doGetCustomer(t, cr, "shop", e.token, e.customerID)).Records
+		for _, r := range recs {
+			if r.ID == recID {
+				return r
+			}
+		}
+		t.Fatalf("record %s not found", recID)
+		return model.TreatmentRecord{}
+	}
+
+	// completeWith books a reservation with given menu items and completes it with given record items.
+	// resItems: each element has menuId (string), name (string), price (int).
+	// recItems: passed directly as the "items" array in the complete body.
+	completeWith := func(start time.Time, resMenuIDs []string, resName string, resPrice int, recItems []any) (resvID, recID string) {
+		t.Helper()
+		resvID = e.book(t, start)
+		for _, menuID := range resMenuIDs {
+			e.exec(t, `INSERT INTO reservation_items (tenant_id, reservation_id, menu_id, menu_name, price, duration_minutes)
+				VALUES ($1, $2, $3, $4, $5, 60)`, e.tenantID, resvID, menuID, resName, resPrice)
+		}
+		r := e.router(start.Add(time.Hour), false)
+		res := decodeAdminResv(t, e.completeWithKey(t, r, resvID, 1, e.nextKey(), map[string]any{"items": recItems}))
+		require.NotNil(t, res.TreatmentRecordID)
+		return resvID, *res.TreatmentRecordID
+	}
+
+	mid1 := e.menuID
+	mid2 := menu2ID
+
+	recItem := func(menuID *string, name string, price int) map[string]any {
+		if menuID == nil {
+			return map[string]any{"menuId": nil, "name": name, "price": price}
+		}
+		return map[string]any{"menuId": *menuID, "name": name, "price": price}
+	}
+
+	// A → A: どちらもfalse
+	_, recID := completeWith(jan(2, 10, 0), []string{mid1}, "A", 5500, []any{recItem(&mid1, "A", 5500)})
+	rec := readRecord(recID)
+	assert.False(t, rec.IsItemAdded, "A→A: isItemAdded")
+	assert.False(t, rec.IsItemChanged, "A→A: isItemChanged")
+
+	// A → A, B: 追加
+	_, recID = completeWith(jan(3, 10, 0), []string{mid1}, "A", 5500, []any{recItem(&mid1, "A", 5500), recItem(&mid2, "B", 3300)})
+	rec = readRecord(recID)
+	assert.True(t, rec.IsItemAdded, "A→A,B: isItemAdded")
+	assert.False(t, rec.IsItemChanged, "A→A,B: isItemChanged")
+
+	// A → B: 変更
+	_, recID = completeWith(jan(4, 10, 0), []string{mid1}, "A", 5500, []any{recItem(&mid2, "B", 3300)})
+	rec = readRecord(recID)
+	assert.False(t, rec.IsItemAdded, "A→B: isItemAdded")
+	assert.True(t, rec.IsItemChanged, "A→B: isItemChanged")
+
+	// A, B → A: 変更
+	_, recID = completeWith(jan(5, 10, 0), []string{mid1, mid2}, "A+B", 5500, []any{recItem(&mid1, "A+B", 5500)})
+	rec = readRecord(recID)
+	assert.False(t, rec.IsItemAdded, "A,B→A: isItemAdded")
+	assert.True(t, rec.IsItemChanged, "A,B→A: isItemChanged")
+
+	// A → B, C: 追加と変更
+	_, recID = completeWith(jan(6, 10, 0), []string{mid1}, "A", 5500, []any{recItem(&mid2, "B", 3300), recItem(&mid2, "C", 2200)})
+	rec = readRecord(recID)
+	assert.True(t, rec.IsItemAdded, "A→B,C: isItemAdded")
+	assert.True(t, rec.IsItemChanged, "A→B,C: isItemChanged")
+
+	// A 5500円 → A 5000円: 変更
+	_, recID = completeWith(jan(7, 10, 0), []string{mid1}, "A", 5500, []any{recItem(&mid1, "A", 5000)})
+	rec = readRecord(recID)
+	assert.False(t, rec.IsItemAdded, "A 5500→A 5000: isItemAdded")
+	assert.True(t, rec.IsItemChanged, "A 5500→A 5000: isItemChanged")
+
+	// A → なし: 変更
+	_, recID = completeWith(jan(8, 10, 0), []string{mid1}, "A", 5500, []any{})
+	rec = readRecord(recID)
+	assert.False(t, rec.IsItemAdded, "A→なし: isItemAdded")
+	assert.True(t, rec.IsItemChanged, "A→なし: isItemChanged")
+
+	// A, B → B, A: どちらもfalse（順番を変えても同じ）
+	_, recID = completeWith(jan(9, 10, 0), []string{mid1, mid2}, "AB", 5500,
+		[]any{recItem(&mid2, "AB", 5500), recItem(&mid1, "AB", 5500)})
+	rec = readRecord(recID)
+	assert.False(t, rec.IsItemAdded, "A,B→B,A: isItemAdded")
+	assert.False(t, rec.IsItemChanged, "A,B→B,A: isItemChanged")
+
+	// 記録のみのアイテムがnull menuId（round c: recorded側のnull）
+	_, recID = completeWith(jan(10, 10, 0), []string{mid1}, "A", 5500, []any{recItem(nil, "A", 5500)})
+	rec = readRecord(recID)
+	assert.False(t, rec.IsItemAdded, "A→A(nullMenuId): isItemAdded")
+	assert.False(t, rec.IsItemChanged, "A→A(nullMenuId): isItemChanged")
+
+	// 記録のみのアイテムがnull menuId 料金変更（round c match, price diff → changed）
+	_, recID = completeWith(jan(11, 10, 0), []string{mid1}, "A", 5500, []any{recItem(nil, "A", 5000)})
+	rec = readRecord(recID)
+	assert.False(t, rec.IsItemAdded, "A→A(null,5000): isItemAdded")
+	assert.True(t, rec.IsItemChanged, "A→A(null,5000): isItemChanged")
+
+	// record without reservation → ReservedItems nil, both flags false
+	recNoResvID := insertTreatmentRecord(t, e.db, e.tenantID, e.customerID, e.staffID, nil, "2027-01-15", nil)
+	insertTreatmentRecordItem(t, e.db, e.tenantID, recNoResvID, &e.menuID, "メニュー", 5500, ip(60))
+	rec = readRecord(recNoResvID)
+	assert.Nil(t, rec.ReservedItems)
+	assert.False(t, rec.IsItemAdded)
+	assert.False(t, rec.IsItemChanged)
+
+	// deleted reservation items are not compared
+	resvID2 := e.book(t, jan(16, 10, 0))
+	e.addItem(t, resvID2, "削除済み", 9900, 60, jan(1, 0, 0))
+	e.addItem(t, resvID2, "有効", 5500, 60, jan(1, 0, 1))
+	e.exec(t, `UPDATE reservation_items SET deleted_at = now() WHERE menu_name = '削除済み'`)
+	r16 := e.router(jan(16, 12, 0), false)
+	res16 := decodeAdminResv(t, e.completeWithKey(t, r16, resvID2, 1, e.nextKey(), map[string]any{
+		"items": []any{recItem(&mid1, "有効", 5500)},
+	}))
+	require.NotNil(t, res16.TreatmentRecordID)
+	rec16 := readRecord(*res16.TreatmentRecordID)
+	require.Len(t, rec16.ReservedItems, 1)
+	assert.Equal(t, "有効", rec16.ReservedItems[0].Name)
+	assert.False(t, rec16.IsItemAdded)
+	assert.False(t, rec16.IsItemChanged)
 }

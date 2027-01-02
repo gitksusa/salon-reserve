@@ -188,6 +188,14 @@ type AdminReservation struct {
 	CreatedAt         string                 `json:"createdAt"`
 	CustomerID        *string                `json:"customerId"`
 	TreatmentRecordID *string                `json:"treatmentRecordId"`
+	// nil when no draft, when not confirmed, or when kind is block
+	Draft *AdminReservationDraft `json:"draft"`
+}
+
+// AdminReservationDraft is a saved draft of a treatment record for a confirmed booking.
+type AdminReservationDraft struct {
+	TreatmentRecordContent
+	StaffName string `json:"staffName"`
 }
 
 // ReservationInfo is the reservation data returned in the API response.
@@ -269,21 +277,33 @@ type CustomerDetail struct {
 
 // TreatmentRecord is one treatment record in the customer response.
 type TreatmentRecord struct {
-	ID            string  `json:"id"`
-	VisitedOn     string  `json:"visitedOn"`
-	StaffID       string  `json:"staffId"`
-	StaffName     string  `json:"staffName"`
-	TotalPrice    *int    `json:"totalPrice"`
-	Content       *string `json:"content"`
-	Note          *string `json:"note"`
-	RequestNote   *string `json:"requestNote"`
-	ReservationID *string `json:"reservationId"`
-	UpdatedAt     string  `json:"updatedAt"`
-	StartTime     *string `json:"startTime"`
-	EndTime       *string `json:"endTime"`
+	ID             string  `json:"id"`
+	VisitedOn      string  `json:"visitedOn"`
+	StaffID        string  `json:"staffId"`
+	StaffName      string  `json:"staffName"`
+	TotalPrice     *int    `json:"totalPrice"`
+	Content        *string `json:"content"`
+	Note           *string `json:"note"`
+	CounselingNote *string `json:"counselingNote"`
+	RequestNote    *string `json:"requestNote"`
+	ReservationID  *string `json:"reservationId"`
+	UpdatedAt      string  `json:"updatedAt"`
+	StartTime      *string `json:"startTime"`
+	EndTime        *string `json:"endTime"`
 	// The reservation's version, which changes together with the record
 	ReservationVersion *int                  `json:"reservationVersion"`
 	Items              []TreatmentRecordItem `json:"items"`
+	// nil when no reservation; otherwise the reserved menu items for comparison
+	ReservedItems []ReservedItem `json:"reservedItems"`
+	IsItemAdded   bool           `json:"isItemAdded"`
+	IsItemChanged bool           `json:"isItemChanged"`
+}
+
+// ReservedItem is one menu item from the reservation, used for comparison with the record.
+type ReservedItem struct {
+	MenuID *string `json:"menuId"`
+	Name   string  `json:"name"`
+	Price  int     `json:"price"`
 }
 
 // TreatmentRecordItem is one item in a treatment record.
@@ -309,13 +329,14 @@ type AdminMenuRef struct {
 }
 
 // TreatmentRecordContent holds the treatment-record content fields shared by
-// the update and complete endpoints.
+// the update, complete, and draft endpoints. JSON tags are used for draft storage.
 type TreatmentRecordContent struct {
-	StaffID    string
-	TotalPrice *int
-	Content    *string
-	Note       *string
-	Items      []TreatmentRecordItemInput
+	StaffID        string                     `json:"staffId"`
+	TotalPrice     *int                       `json:"totalPrice"`
+	Content        *string                    `json:"content"`
+	Note           *string                    `json:"note"`
+	CounselingNote *string                    `json:"counselingNote"`
+	Items          []TreatmentRecordItemInput `json:"items"`
 }
 
 // TreatmentRecordInput holds validated inputs for treatment record update.
@@ -324,8 +345,8 @@ type TreatmentRecordInput struct {
 	TreatmentRecordContent
 }
 
-// CompleteReservationInput holds validated inputs for completing a reservation.
-type CompleteReservationInput struct {
+// VisitInput holds validated inputs for completing a visit, or for saving its draft.
+type VisitInput struct {
 	Version        int
 	IdempotencyKey string
 	TreatmentRecordContent
@@ -333,10 +354,10 @@ type CompleteReservationInput struct {
 
 // TreatmentRecordItemInput holds one item in a treatment record update.
 type TreatmentRecordItemInput struct {
-	MenuID          *string
-	Name            string
-	Price           int
-	DurationMinutes *int
+	MenuID          *string `json:"menuId"`
+	Name            string  `json:"name"`
+	Price           int     `json:"price"`
+	DurationMinutes *int    `json:"durationMinutes"`
 }
 
 // CustomerInput holds validated inputs for customer update.
